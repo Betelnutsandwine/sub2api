@@ -1316,6 +1316,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				response.BadRequest(c, "Custom menu item visibility must be 'user' or 'admin'")
 				return
 			}
+			if strings.TrimSpace(item.OpenMode) == "" {
+				items[i].OpenMode = "embedded"
+			} else if item.OpenMode != "embedded" && item.OpenMode != "new_tab" {
+				response.BadRequest(c, "Custom menu item open mode must be 'embedded' or 'new_tab'")
+				return
+			}
 			if len(item.IconSVG) > maxMenuItemIconSVGLen {
 				response.BadRequest(c, "Custom menu item icon SVG is too large (max 10KB)")
 				return

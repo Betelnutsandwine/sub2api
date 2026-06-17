@@ -4917,8 +4917,8 @@
                     </select>
                   </div>
 
-                  <!-- URL (full width) -->
-                  <div class="sm:col-span-2">
+                  <!-- URL -->
+                  <div>
                     <label
                       class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400"
                     >
@@ -4931,7 +4931,31 @@
                       :placeholder="
                         t('admin.settings.customMenu.urlPlaceholder')
                       "
+                      @input="handleMenuItemUrlInput(item)"
                     />
+                  </div>
+
+                  <!-- Open Mode -->
+                  <div>
+                    <label
+                      class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400"
+                    >
+                      {{ t("admin.settings.customMenu.openMode") }}
+                    </label>
+                    <select
+                      v-model="item.open_mode"
+                      class="input text-sm"
+                    >
+                      <option value="embedded">
+                        {{ t("admin.settings.customMenu.openModeEmbedded") }}
+                      </option>
+                      <option value="new_tab">
+                        {{ t("admin.settings.customMenu.openModeNewTab") }}
+                      </option>
+                    </select>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.customMenu.openModeHint") }}
+                    </p>
                   </div>
 
                   <!-- SVG Icon (full width) -->
@@ -6721,6 +6745,7 @@ import type {
 } from "@/api/admin/settings";
 import type {
   AdminGroup,
+  CustomMenuItem,
   LoginAgreementDocument,
   NotifyEmailEntry,
   Proxy,
@@ -7072,6 +7097,7 @@ const form = reactive<SettingsForm>({
     label: string;
     icon_svg: string;
     url: string;
+    open_mode: "embedded" | "new_tab";
     visibility: "user" | "admin";
     sort_order: number;
   }>,
@@ -7700,6 +7726,37 @@ async function setAndCopyOIDCRedirectUrl() {
   await copyToClipboard(url, t("admin.settings.oidc.redirectUrlSetAndCopied"));
 }
 
+function normalizeCustomMenuItems(
+  items:
+    | Array<{
+        id?: string;
+        label?: string;
+        icon_svg?: string;
+        url?: string;
+        page_slug?: string;
+        open_mode?: string;
+        visibility?: string;
+        sort_order?: number;
+      }>
+    | undefined,
+): CustomMenuItem[] {
+  return (Array.isArray(items) ? items : []).map((item, index) => {
+    const url = item.url || "";
+    return {
+      id: item.id || "",
+      label: item.label || "",
+      icon_svg: item.icon_svg || "",
+      url,
+      page_slug: item.page_slug || undefined,
+      open_mode: item.open_mode === "new_tab" ? "new_tab" : "embedded",
+      visibility: item.visibility === "admin" ? "admin" : "user",
+      sort_order: Number.isFinite(item.sort_order)
+        ? Number(item.sort_order)
+        : index,
+    };
+  });
+}
+
 // Custom menu item management
 function addMenuItem() {
   form.custom_menu_items.push({
@@ -7707,9 +7764,14 @@ function addMenuItem() {
     label: "",
     icon_svg: "",
     url: "",
+    open_mode: "embedded",
     visibility: "user",
     sort_order: form.custom_menu_items.length,
   });
+}
+
+function handleMenuItemUrlInput(item: CustomMenuItem) {
+  item.url = item.url.trimStart();
 }
 
 function removeMenuItem(index: number) {
@@ -7823,6 +7885,7 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    form.custom_menu_items = normalizeCustomMenuItems(settings.custom_menu_items);
     form.login_agreement_mode =
       settings.login_agreement_mode === "checkbox" ? "checkbox" : "modal";
     form.login_agreement_updated_at =
@@ -8191,7 +8254,7 @@ async function saveSettings() {
       hide_ccs_import_button: form.hide_ccs_import_button,
       table_default_page_size: form.table_default_page_size,
       table_page_size_options: form.table_page_size_options,
-      custom_menu_items: form.custom_menu_items,
+      custom_menu_items: normalizeCustomMenuItems(form.custom_menu_items),
       custom_endpoints: form.custom_endpoints,
       frontend_url: form.frontend_url,
       smtp_host: form.smtp_host,
@@ -8403,6 +8466,7 @@ async function saveSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    form.custom_menu_items = normalizeCustomMenuItems(updated.custom_menu_items);
     Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(updated));
     form.default_platform_quotas = normalizePlatformQuotasMap(updated.default_platform_quotas);
     registrationEmailSuffixWhitelistTags.value =

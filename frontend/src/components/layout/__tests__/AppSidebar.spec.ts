@@ -30,3 +30,13 @@ describe('AppSidebar header styles', () => {
     expect(sidebarBrandBlockMatch?.[0]).not.toContain('overflow: hidden;')
   })
 })
+
+describe('AppSidebar custom menu open mode', () => {
+  it('allows markdown custom pages to open in a new tab', () => {
+    expect(componentSource).toContain("openMode: item.open_mode === 'new_tab' ? 'new_tab' : 'embedded'")
+    expect(componentSource).toContain("if (item.externalUrl?.trim().startsWith('md:'))")
+    expect(componentSource).toContain('return router.resolve(item.path).href')
+    expect(componentSource).not.toContain("&& !item.url?.trim().startsWith('md:')")
+    expect(componentSource).not.toContain("&& !item.externalUrl.trim().startsWith('md:')")
+  })
+})

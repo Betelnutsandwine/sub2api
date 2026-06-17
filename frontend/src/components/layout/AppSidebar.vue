@@ -69,11 +69,12 @@
               </div>
             </template>
             <!-- Normal item (no children) -->
-            <router-link
+            <component
+              :is="navLinkComponent(item)"
               v-else
-              :to="item.path"
+              v-bind="navLinkProps(item)"
               class="sidebar-link mb-1"
-              :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+              :class="{ 'sidebar-link-active': isNavItemActive(item), 'sidebar-link-collapsed': sidebarCollapsed }"
               :title="sidebarCollapsed ? item.label : undefined"
               :id="
                 item.path === '/admin/accounts'
@@ -84,12 +85,12 @@
                       ? 'sidebar-wallet'
                       : undefined
               "
-              @click="handleMenuItemClick(item.path)"
+              @click="handleNavItemClick(item)"
             >
               <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
               <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
               <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-            </router-link>
+            </component>
           </template>
         </div>
 
@@ -101,40 +102,42 @@
             </span>
           </div>
 
-          <router-link
+          <component
+            :is="navLinkComponent(item)"
             v-for="item in personalNavItems"
             :key="item.path"
-            :to="item.path"
+            v-bind="navLinkProps(item)"
             class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :class="{ 'sidebar-link-active': isNavItemActive(item), 'sidebar-link-collapsed': sidebarCollapsed }"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
-            @click="handleMenuItemClick(item.path)"
+            @click="handleNavItemClick(item)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-          </router-link>
+          </component>
         </div>
       </template>
 
       <!-- Regular User View -->
       <template v-else-if="!appStore.backendModeEnabled">
         <div class="sidebar-section">
-          <router-link
+          <component
+            :is="navLinkComponent(item)"
             v-for="item in userNavItems"
             :key="item.path"
-            :to="item.path"
+            v-bind="navLinkProps(item)"
             class="sidebar-link mb-1"
-            :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
+            :class="{ 'sidebar-link-active': isNavItemActive(item), 'sidebar-link-collapsed': sidebarCollapsed }"
             :title="sidebarCollapsed ? item.label : undefined"
             :data-tour="item.path === '/keys' ? 'sidebar-my-keys' : undefined"
-            @click="handleMenuItemClick(item.path)"
+            @click="handleNavItemClick(item)"
           >
             <span v-if="item.iconSvg" class="h-5 w-5 flex-shrink-0 sidebar-svg-icon" v-html="sanitizeSvg(item.iconSvg)"></span>
             <component v-else :is="item.icon" class="h-5 w-5 flex-shrink-0" />
             <span class="sidebar-label" :class="{ 'sidebar-label-collapsed': sidebarCollapsed }" :aria-hidden="sidebarCollapsed ? 'true' : 'false'">{{ item.label }}</span>
-          </router-link>
+          </component>
         </div>
       </template>
     </nav>
@@ -187,12 +190,15 @@ import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore } 
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { FeatureFlags, makeSidebarFlag } from '@/utils/featureFlags'
+import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
 
 interface NavItem {
   path: string
   label: string
   icon: unknown
   iconSvg?: string
+  externalUrl?: string
+  openMode?: 'embedded' | 'new_tab'
   hideInSimpleMode?: boolean
   children?: NavItem[]
   /**
@@ -224,7 +230,7 @@ function applyFeatureFlags(items: NavItem[]): NavItem[] {
   return out
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const route = useRoute()
 const router = useRouter()
@@ -682,6 +688,8 @@ function buildSelfNavItems(withDashboard: boolean, includeCustomMenus = true): N
       label: item.label,
       icon: null,
       iconSvg: item.icon_svg,
+      externalUrl: item.url,
+      openMode: item.open_mode === 'new_tab' ? 'new_tab' : 'embedded',
     })))
   }
   return items
@@ -777,14 +785,28 @@ const adminNavItems = computed((): NavItem[] => {
     filtered.push({ path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon })
     filtered.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
     for (const cm of customMenuItemsForAdmin.value) {
-      filtered.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
+      filtered.push({
+        path: `/custom/${cm.id}`,
+        label: cm.label,
+        icon: null,
+        iconSvg: cm.icon_svg,
+        externalUrl: cm.url,
+        openMode: cm.open_mode === 'new_tab' ? 'new_tab' : 'embedded',
+      })
     }
     return filtered
   }
 
   visible.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
   for (const cm of customMenuItemsForAdmin.value) {
-    visible.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
+    visible.push({
+      path: `/custom/${cm.id}`,
+      label: cm.label,
+      icon: null,
+      iconSvg: cm.icon_svg,
+      externalUrl: cm.url,
+      openMode: cm.open_mode === 'new_tab' ? 'new_tab' : 'embedded',
+    })
   }
   return visible
 })
@@ -801,6 +823,42 @@ function toggleTheme() {
 
 function closeMobile() {
   appStore.setMobileOpen(false)
+}
+
+function isNewTabNavItem(item: NavItem): boolean {
+  return item.openMode === 'new_tab'
+}
+
+function buildExternalMenuUrl(item: NavItem): string {
+  if (item.externalUrl?.trim().startsWith('md:')) {
+    return router.resolve(item.path).href
+  }
+  return buildEmbeddedUrl(
+    item.externalUrl || item.path,
+    authStore.user?.id,
+    authStore.token,
+    detectTheme(),
+    locale.value,
+  )
+}
+
+function navLinkComponent(item: NavItem): string {
+  return isNewTabNavItem(item) ? 'a' : 'router-link'
+}
+
+function navLinkProps(item: NavItem): Record<string, string> {
+  if (isNewTabNavItem(item)) {
+    return {
+      href: buildExternalMenuUrl(item),
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    }
+  }
+  return { to: item.path }
+}
+
+function handleNavItemClick(item: NavItem) {
+  handleMenuItemClick(item.path)
 }
 
 function handleMenuItemClick(itemPath: string) {
@@ -825,6 +883,10 @@ function handleMenuItemClick(itemPath: string) {
 
 function isActive(path: string): boolean {
   return route.path === path || route.path.startsWith(path + '/')
+}
+
+function isNavItemActive(item: NavItem): boolean {
+  return !isNewTabNavItem(item) && isActive(item.path)
 }
 
 function isGroupActive(item: NavItem): boolean {

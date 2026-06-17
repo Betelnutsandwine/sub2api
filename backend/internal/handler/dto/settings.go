@@ -14,6 +14,7 @@ type CustomMenuItem struct {
 	IconSVG    string `json:"icon_svg"`
 	URL        string `json:"url"`
 	PageSlug   string `json:"page_slug,omitempty"`
+	OpenMode   string `json:"open_mode,omitempty"` // "embedded" or "new_tab"
 	Visibility string `json:"visibility"` // "user" or "admin"
 	SortOrder  int    `json:"sort_order"`
 }
@@ -459,6 +460,11 @@ func ParseCustomMenuItems(raw string) []CustomMenuItem {
 	var items []CustomMenuItem
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {
 		return []CustomMenuItem{}
+	}
+	for i := range items {
+		if items[i].OpenMode != "new_tab" {
+			items[i].OpenMode = "embedded"
+		}
 	}
 	return items
 }
