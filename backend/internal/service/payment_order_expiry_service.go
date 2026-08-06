@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/extension"
 	"github.com/google/uuid"
 )
 
@@ -115,5 +116,12 @@ func (s *PaymentOrderExpiryService) runOnce() {
 	}
 	if expired > 0 {
 		slog.Info("[PaymentOrderExpiry] expired timed-out orders", "count", expired)
+	}
+	if s.paymentSvc.extensions != nil {
+		sweepCtx, sweepCancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
+		defer sweepCancel()
+		if _, sweepErr := s.paymentSvc.extensions.HandlePaymentSubject(sweepCtx, extension.PaymentSubjectCommand{Operation: extension.PaymentSubjectSweepOrders}); sweepErr != nil {
+			slog.Error("[PaymentOrderExpiry] failed to sweep extension orders", "error", sweepErr)
+		}
 	}
 }

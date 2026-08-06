@@ -105,6 +105,43 @@ describe('useAuthStore', () => {
     })
   })
 
+  describe('loginAdmin', () => {
+    it('普通用户不能在管理端建立会话', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+
+      await expect(
+        store.loginAdmin({ email: 'test@example.com', password: '123456' })
+      ).rejects.toThrow('ADMIN_ACCESS_REQUIRED')
+
+      expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(localStorage.getItem('auth_user')).toBeNull()
+    })
+
+    it('管理员可以在管理端建立会话', async () => {
+      mockLogin.mockResolvedValue({ ...fakeAuthResponse, user: fakeAdminUser })
+      const store = useAuthStore()
+
+      await store.loginAdmin({ email: 'admin@example.com', password: '123456' })
+
+      expect(store.isAuthenticated).toBe(true)
+      expect(store.isAdmin).toBe(true)
+    })
+
+    it('普通用户通过 2FA 后仍不能在管理端建立会话', async () => {
+      mockLogin2FA.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+
+      await expect(store.loginAdmin2FA('temp-123', '654321')).rejects.toThrow(
+        'ADMIN_ACCESS_REQUIRED'
+      )
+
+      expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('auth_token')).toBeNull()
+    })
+  })
+
   // --- login2FA ---
 
   describe('login2FA', () => {

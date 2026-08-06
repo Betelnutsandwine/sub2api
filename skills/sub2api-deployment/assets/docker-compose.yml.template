@@ -1,0 +1,88 @@
+services:
+  sub2api:
+    image: "${SUB2API_IMAGE:?Set SUB2API_IMAGE in .env}"
+    restart: unless-stopped
+    ports:
+      - "${SUB2API_PORT:-8080}:8080"
+    environment:
+      AUTO_SETUP: "${AUTO_SETUP:-true}"
+      SERVER_HOST: "0.0.0.0"
+      SERVER_PORT: "8080"
+      DATABASE_HOST: "postgres"
+      DATABASE_PORT: "5432"
+      DATABASE_USER: "${DATABASE_USER:?Set DATABASE_USER in .env}"
+      DATABASE_PASSWORD: "${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}"
+      DATABASE_DBNAME: "${DATABASE_DBNAME:?Set DATABASE_DBNAME in .env}"
+      DATABASE_SSLMODE: "disable"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
+      ADMIN_EMAIL: "${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+      TOTP_ENCRYPTION_KEY: "${TOTP_ENCRYPTION_KEY:?Set TOTP_ENCRYPTION_KEY in .env}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - ./data/sub2api:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - sub2api-network
+
+  postgres:
+    image: "${POSTGRES_IMAGE:-postgres:18-alpine}"
+    restart: unless-stopped
+    environment:
+      PGDATA: "/var/lib/postgresql/data"
+      POSTGRES_USER: "${DATABASE_USER:?Set DATABASE_USER in .env}"
+      POSTGRES_PASSWORD: "${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}"
+      POSTGRES_DB: "${DATABASE_DBNAME:?Set DATABASE_DBNAME in .env}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - sub2api-network
+
+  redis:
+    image: "${REDIS_IMAGE:-redis:8-alpine}"
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
+    command:
+      - redis-server
+      - --save
+      - "60"
+      - "1"
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --requirepass
+      - "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - sub2api-network
+
+networks:
+  sub2api-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,30 @@
+export default {
+  extensionSettings: {
+    title: '扩展设置',
+    description: '统一管理扩展功能的启用状态与运行参数',
+    withdrawal: {
+      title: '人工提现',
+      description: '设置用户人民币人工提现功能及钱包换算汇率。',
+      enabled: '启用人工提现',
+      enabledHint: '关闭后用户不能提交新的提现申请，已有申请和记录仍会保留。',
+      exchangeRate: '提现 USD/CNY 汇率',
+      exchangeRatePlaceholder: '例如 7.15',
+      exchangeRateHint: '启用人工提现时必须填写大于 0 的汇率；停用时可留空。',
+      invalidExchangeRate: '请输入有效的提现 USD/CNY 汇率',
+      saved: '人工提现设置已保存',
+      loadFailed: '加载人工提现设置失败',
+      saveFailed: '保存人工提现设置失败',
+    },
+    trading: {
+      title: '个人交易市场',
+      description: '设置个人 Token 交易市场的开放状态、平台费率与支付换算汇率。',
+      enabledHint: '关闭后不能创建新挂单或订单，已有交易数据仍会保留。',
+      sellerFeeHint: '成交后从卖家收入中收取，取值范围为 0（含）至 100（不含）。',
+      exchangeRateHint: '人民币在线支付时使用；留空表示不配置人民币换算。',
+      invalidSettings: '请输入有效的交易费率和汇率',
+      saved: '交易市场设置已保存',
+      loadFailed: '加载交易市场设置失败',
+      saveFailed: '保存交易市场设置失败',
+    },
+  },
+}

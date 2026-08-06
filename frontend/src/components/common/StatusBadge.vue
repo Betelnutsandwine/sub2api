@@ -28,9 +28,11 @@ const variantClass = computed(() => {
     case 'disabled':
     case 'inactive':
     case 'warning':
+    case 'suspended':
       return 'bg-yellow-500'
     case 'error':
     case 'danger':
+    case 'closed':
       return 'bg-red-500'
     default:
       return 'bg-gray-400'

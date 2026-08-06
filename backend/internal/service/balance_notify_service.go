@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/extension"
 )
 
 const (
@@ -21,8 +24,6 @@ const (
 	quotaDimDaily  = "daily"
 	quotaDimWeekly = "weekly"
 	quotaDimTotal  = "total"
-
-	defaultSiteName = "Sub2API"
 )
 
 // quotaDimLabels maps dimension names to display labels.
@@ -43,6 +44,8 @@ type BalanceNotifyService struct {
 	settingRepo              SettingRepository
 	accountRepo              AccountQuotaReader
 	notificationEmailService *NotificationEmailService
+	entClient                *dbent.Client
+	extensions               *extension.Registry
 }
 
 // NewBalanceNotifyService creates a new BalanceNotifyService.
@@ -56,6 +59,14 @@ func NewBalanceNotifyService(emailService *EmailService, settingRepo SettingRepo
 
 func (s *BalanceNotifyService) SetNotificationEmailService(notificationEmailService *NotificationEmailService) {
 	s.notificationEmailService = notificationEmailService
+}
+
+func (s *BalanceNotifyService) SetEntClient(client *dbent.Client) {
+	s.entClient = client
+}
+
+func (s *BalanceNotifyService) SetExtensionRegistry(registry *extension.Registry) {
+	s.extensions = registry
 }
 
 // resolveBalanceThreshold returns the effective balance threshold.
@@ -82,6 +93,38 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 		return
 	}
 	s.dispatchBalanceLowEmail(ctx, user, newBalance, effectiveThreshold, rechargeURL)
+}
+
+// CheckOrganizationBalanceAfterDeduction sends enterprise balance alerts only to
+// the active Owner. Organization alerts use the global threshold because member
+// notification preferences belong to personal billing and must not leak to the
+// shared enterprise subject.
+func (s *BalanceNotifyService) CheckOrganizationBalanceAfterDeduction(ctx context.Context, organizationID int64, oldBalance, cost float64) {
+	if s == nil || s.emailService == nil || s.settingRepo == nil || s.entClient == nil || s.extensions == nil || cost <= 0 {
+		return
+	}
+	enabled, threshold, rechargeURL := s.getBalanceNotifyConfig(ctx)
+	if !enabled || threshold <= 0 || !crossedDownward(oldBalance, oldBalance-cost, threshold) {
+		return
+	}
+	result, err := s.extensions.HandlePaymentSubject(ctx, extension.PaymentSubjectCommand{
+		Operation: extension.PaymentSubjectNotificationOwner,
+		Subject:   extension.SubjectRef{Namespace: "organization", ID: organizationID},
+	})
+	if err != nil || !result.Handled || result.OwnerUserID <= 0 {
+		if err != nil {
+			slog.Warn("organization low balance owner lookup failed", "organization_id", organizationID, "error", err)
+		}
+		return
+	}
+	ownerUser, err := s.entClient.User.Get(ctx, result.OwnerUserID)
+	if err != nil {
+		slog.Warn("organization low balance owner user lookup failed", "organization_id", organizationID, "user_id", result.OwnerUserID, "error", err)
+		return
+	}
+	s.dispatchBalanceLowEmail(ctx, &User{
+		ID: ownerUser.ID, Email: ownerUser.Email, Username: ownerUser.Username,
+	}, oldBalance-cost, threshold, rechargeURL)
 }
 
 // canNotifyBalance checks nil guards and user-level toggle.
@@ -294,10 +337,10 @@ func (s *BalanceNotifyService) getAccountQuotaNotifyEmails(ctx context.Context) 
 // getSiteName reads site name from settings with fallback.
 func (s *BalanceNotifyService) getSiteName(ctx context.Context) string {
 	name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
-	if err != nil || name == "" {
+	if err != nil || strings.TrimSpace(name) == "" {
 		return defaultSiteName
 	}
-	return name
+	return strings.TrimSpace(name)
 }
 
 // filterVerifiedEmails returns deduplicated, non-disabled, verified emails.

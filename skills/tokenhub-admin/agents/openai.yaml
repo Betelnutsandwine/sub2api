@@ -1,0 +1,7 @@
+interface:
+  display_name: "TokenHub Admin"
+  short_description: "Manage TokenHub admin accounts and settings"
+  default_prompt: "Use $tokenhub-admin to inspect and manage TokenHub backend accounts safely."
+
+policy:
+  allow_implicit_invocation: true

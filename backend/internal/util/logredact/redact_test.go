@@ -67,6 +67,19 @@ func TestRedactText_DefaultPathDoesNotUseExtraCache(t *testing.T) {
 	}
 }
 
+func TestRedactFinanceSecrets(t *testing.T) {
+	raw := `{"payment_password":"123456","old_payment_password":"234567","new_payment_password":"345678","confirm_payment_password":"345678","email_code":"987654","account_value":"user@example.com","recipient_name":"张三","safe":"ok"}`
+	out := RedactJSON([]byte(raw))
+	for _, secret := range []string{"123456", "234567", "345678", "987654", "user@example.com", "张三"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("finance secret %q was not redacted: %s", secret, out)
+		}
+	}
+	if !strings.Contains(out, `"safe":"ok"`) {
+		t.Fatalf("non-sensitive value was unexpectedly changed: %s", out)
+	}
+}
+
 func clearExtraTextPatternCache() {
 	extraTextPatternCache.Range(func(key, value any) bool {
 		extraTextPatternCache.Delete(key)

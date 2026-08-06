@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sub2API Deployment"
+  short_description: "Deploy both admin and user frontends safely."
+  default_prompt: "Use $sub2api-deployment to deploy both TokenHub frontends safely with health checks and rollback points."

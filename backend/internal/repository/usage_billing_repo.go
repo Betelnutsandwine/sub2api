@@ -5,18 +5,26 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/extension"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 type usageBillingRepository struct {
-	db *sql.DB
+	db         *sql.DB
+	extensions *extension.Registry
 }
 
 func NewUsageBillingRepository(_ *dbent.Client, sqlDB *sql.DB) service.UsageBillingRepository {
 	return &usageBillingRepository{db: sqlDB}
+}
+
+func ProvideUsageBillingRepository(_ *dbent.Client, sqlDB *sql.DB, extensions *extension.Registry) service.UsageBillingRepository {
+	return &usageBillingRepository{db: sqlDB, extensions: extensions}
 }
 
 func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBillingCommand) (_ *service.UsageBillingApplyResult, err error) {
@@ -63,23 +71,27 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 }
 
 func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) (bool, error) {
+	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+}
+
+func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64, requestFingerprint string) (bool, error) {
 	var id int64
 	err := tx.QueryRowContext(ctx, `
 		INSERT INTO usage_billing_dedup (request_id, api_key_id, request_fingerprint)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 		RETURNING id
-	`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint).Scan(&id)
+	`, requestID, apiKeyID, requestFingerprint).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		var existingFingerprint string
 		if err := tx.QueryRowContext(ctx, `
 			SELECT request_fingerprint
 			FROM usage_billing_dedup
 			WHERE request_id = $1 AND api_key_id = $2
-		`, cmd.RequestID, cmd.APIKeyID).Scan(&existingFingerprint); err != nil {
+		`, requestID, apiKeyID).Scan(&existingFingerprint); err != nil {
 			return false, err
 		}
-		if strings.TrimSpace(existingFingerprint) != strings.TrimSpace(cmd.RequestFingerprint) {
+		if strings.TrimSpace(existingFingerprint) != strings.TrimSpace(requestFingerprint) {
 			return false, service.ErrUsageBillingRequestConflict
 		}
 		return false, nil
@@ -92,9 +104,9 @@ func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *s
 		SELECT request_fingerprint
 		FROM usage_billing_dedup_archive
 		WHERE request_id = $1 AND api_key_id = $2
-	`, cmd.RequestID, cmd.APIKeyID).Scan(&archivedFingerprint)
+	`, requestID, apiKeyID).Scan(&archivedFingerprint)
 	if err == nil {
-		if strings.TrimSpace(archivedFingerprint) != strings.TrimSpace(cmd.RequestFingerprint) {
+		if strings.TrimSpace(archivedFingerprint) != strings.TrimSpace(requestFingerprint) {
 			return false, service.ErrUsageBillingRequestConflict
 		}
 		return false, nil
@@ -105,19 +117,161 @@ func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *s
 	return true, nil
 }
 
+func (r *usageBillingRepository) ReserveBatchImageBalance(ctx context.Context, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	return r.applyBatchImageBalanceHold(ctx, cmd, extension.BillingOperationBatchHold, reserveUsageBillingBatchImageBalance)
+}
+
+func (r *usageBillingRepository) CaptureBatchImageBalance(ctx context.Context, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	return r.applyBatchImageBalanceHold(ctx, cmd, extension.BillingOperationBatchCapture, captureUsageBillingBatchImageBalance)
+}
+
+func (r *usageBillingRepository) ReleaseBatchImageBalance(ctx context.Context, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	return r.applyBatchImageBalanceHold(ctx, cmd, extension.BillingOperationBatchRelease, releaseUsageBillingBatchImageBalance)
+}
+
+func (r *usageBillingRepository) applyBatchImageBalanceHold(
+	ctx context.Context,
+	cmd *service.BatchImageBalanceHoldCommand,
+	operation string,
+	apply func(context.Context, *sql.Tx, *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error),
+) (_ *service.BatchImageBalanceHoldResult, err error) {
+	if cmd == nil {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if r == nil || r.db == nil {
+		return nil, errors.New("usage billing repository db is nil")
+	}
+	cmd.Normalize()
+	if cmd.RequestID == "" {
+		return nil, service.ErrUsageBillingRequestIDRequired
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		return &service.BatchImageBalanceHoldResult{Applied: false}, nil
+	}
+	if operation == extension.BillingOperationBatchRelease {
+		held, heldErr := batchImageHoldClaimExists(ctx, tx, service.BatchImageHoldRequestID(cmd.BatchID), cmd.APIKeyID)
+		if heldErr != nil {
+			return nil, heldErr
+		}
+		if !held {
+			logger.LegacyPrintf("repository.usage_billing", "[BatchImage] release skipped, hold was never reserved: batch=%s", cmd.BatchID)
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			tx = nil
+			return &service.BatchImageBalanceHoldResult{Applied: true}, nil
+		}
+	}
+
+	if r.extensions != nil {
+		extensionResult, extensionErr := r.extensions.ApplyBilling(ctx, tx, extension.BillingCommand{
+			Operation: operation, RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID,
+			UserID: cmd.UserID, HoldAmount: cmd.HoldAmount, ActualAmount: cmd.ActualAmount,
+			ReferenceID: cmd.BatchID,
+		})
+		if extensionErr != nil {
+			return nil, extensionErr
+		}
+		if extensionResult.Handled {
+			result := &service.BatchImageBalanceHoldResult{
+				Applied: true, NewBalance: extensionResult.NewBalance, FrozenBalance: extensionResult.FrozenBalance,
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			tx = nil
+			return result, nil
+		}
+	}
+
+	result, err := apply(ctx, tx, cmd)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		result = &service.BatchImageBalanceHoldResult{}
+	}
+	result.Applied = true
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	tx = nil
+	return result, nil
+}
+
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
-	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
-		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
+	extensionHandled := false
+	if r.extensions != nil {
+		groupID := int64(0)
+		extensionResult, err := r.extensions.ApplyBilling(ctx, tx, extension.BillingCommand{
+			Operation: extension.BillingOperationUsage, RequestID: cmd.RequestID,
+			APIKeyID: cmd.APIKeyID, UserID: cmd.UserID, GroupID: groupID,
+			Platform: cmd.Platform, CostUSD: cmd.BalanceCost,
+			SubscriptionID: cmd.SubscriptionID, SubscriptionCost: cmd.SubscriptionCost,
+			MemberCost: cmd.OrganizationMemberCost,
+		})
+		if err != nil {
+			return err
+		}
+		extensionHandled = extensionResult.Handled
+		if extensionHandled {
+			result.NewBalance = extensionResult.NewBalance
+			result.BalanceOverdrafted = extensionResult.BalanceOverdrafted
+		}
+	}
+
+	if !extensionHandled && cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
+		var err error
+		if cmd.OrganizationID != nil {
+			err = incrementOrganizationUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost)
+		} else {
+			err = incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost)
+		}
+		if err != nil {
 			return err
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
-		newBalance, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+	if !extensionHandled && cmd.BalanceCost > 0 {
+		var newBalance float64
+		var sufficient bool
+		var err error
+		if cmd.OrganizationID != nil {
+			newBalance, sufficient, err = deductOrganizationUsageBillingBalance(ctx, tx, *cmd.OrganizationID, cmd.UserID, cmd.APIKeyID, cmd.RequestID, cmd.BalanceCost)
+		} else {
+			newBalance, sufficient, err = deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+		}
 		if err != nil {
 			return err
 		}
 		result.NewBalance = &newBalance
+		result.BalanceOverdrafted = !sufficient
+	}
+	if !extensionHandled && cmd.OrganizationID != nil && cmd.OrganizationMemberCost > 0 {
+		if err := incrementOrganizationMemberMonthlyUsage(ctx, tx, *cmd.OrganizationID, cmd.UserID, cmd.OrganizationMemberCost); err != nil {
+			return err
+		}
+	}
+	if !extensionHandled && cmd.OrganizationID != nil && cmd.BalanceCost > 0 && cmd.Platform != "" {
+		if err := incrementOrganizationPlatformQuotaUsage(ctx, tx, *cmd.OrganizationID, cmd.Platform, cmd.BalanceCost, timezone.Now()); err != nil {
+			return err
+		}
 	}
 
 	if cmd.APIKeyQuotaCost > 0 {
@@ -143,6 +297,74 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 	}
 
 	return nil
+}
+
+func incrementOrganizationPlatformQuotaUsage(ctx context.Context, tx *sql.Tx, organizationID int64, platform string, cost float64, now time.Time) error {
+	if cost <= 0 || strings.TrimSpace(platform) == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+		UPDATE organization_platform_quotas
+		SET daily_usage_usd = CASE WHEN daily_window_start IS NULL OR daily_window_start < $4 THEN $3 ELSE daily_usage_usd + $3 END,
+			daily_window_start = CASE WHEN daily_window_start IS NULL OR daily_window_start < $4 THEN $4 ELSE daily_window_start END,
+			weekly_usage_usd = CASE WHEN weekly_window_start IS NULL OR weekly_window_start < $5 THEN $3 ELSE weekly_usage_usd + $3 END,
+			weekly_window_start = CASE WHEN weekly_window_start IS NULL OR weekly_window_start < $5 THEN $5 ELSE weekly_window_start END,
+			monthly_usage_usd = CASE WHEN monthly_window_start IS NULL OR monthly_window_start < $6 THEN $3 ELSE monthly_usage_usd + $3 END,
+			monthly_window_start = CASE WHEN monthly_window_start IS NULL OR monthly_window_start < $6 THEN $6 ELSE monthly_window_start END,
+			updated_at = NOW()
+		WHERE organization_id = $1 AND platform = $2 AND deleted_at IS NULL
+			AND (daily_limit_usd IS NOT NULL OR weekly_limit_usd IS NOT NULL OR monthly_limit_usd IS NOT NULL)
+	`, organizationID, strings.TrimSpace(platform), cost, timezone.StartOfDay(now), timezone.StartOfWeek(now), timezone.StartOfMonth(now))
+	return err
+}
+
+func incrementOrganizationUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {
+	res, err := tx.ExecContext(ctx, `
+		UPDATE organization_subscriptions os
+		SET daily_usage_usd = os.daily_usage_usd + $1,
+			weekly_usage_usd = os.weekly_usage_usd + $1,
+			monthly_usage_usd = os.monthly_usage_usd + $1,
+			updated_at = NOW()
+		WHERE os.id = $2 AND os.deleted_at IS NULL AND os.status = 'active' AND os.expires_at > NOW()
+	`, costUSD, subscriptionID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrSubscriptionNotFound
+	}
+	return nil
+}
+
+func deductOrganizationUsageBillingBalance(ctx context.Context, tx *sql.Tx, organizationID, userID, apiKeyID int64, requestID string, amount float64) (float64, bool, error) {
+	var newBalance float64
+	err := tx.QueryRowContext(ctx, `UPDATE organizations SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND status = 'active' AND balance >= $1 RETURNING balance`, amount, organizationID).Scan(&newBalance)
+	sufficient := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `UPDATE organizations SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND status = 'active' RETURNING balance`, amount, organizationID).Scan(&newBalance)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, service.ErrOrganizationInactive
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO organization_balance_transactions (organization_id, actor_user_id, type, reference_type, reference_id, amount, balance_after, notes) VALUES ($1,$2,'usage','request',$3 || ':' || $4::text,$5,$6,'') ON CONFLICT (reference_type, reference_id) WHERE reference_type <> '' AND reference_id <> '' DO NOTHING`, organizationID, userID, requestID, apiKeyID, -amount, newBalance)
+	return newBalance, sufficient, err
+}
+
+func incrementOrganizationMemberMonthlyUsage(ctx context.Context, tx *sql.Tx, organizationID, userID int64, amount float64) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO organization_member_monthly_usage (organization_id, user_id, month_start, used_usd, created_at, updated_at)
+		VALUES ($1, $2, (NOW() AT TIME ZONE 'Asia/Shanghai')::date - (EXTRACT(DAY FROM (NOW() AT TIME ZONE 'Asia/Shanghai'))::int - 1), $3, NOW(), NOW())
+		ON CONFLICT (organization_id, user_id, month_start)
+		DO UPDATE SET used_usd = organization_member_monthly_usage.used_usd + EXCLUDED.used_usd, updated_at = NOW()
+	`, organizationID, userID, amount)
+	return err
 }
 
 func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {
@@ -173,9 +395,23 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 	return service.ErrSubscriptionNotFound
 }
 
-func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, error) {
+func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, bool, error) {
 	var newBalance float64
 	err := tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET balance = balance - $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		RETURNING balance
+	`, amount, userID).Scan(&newBalance)
+	if err == nil {
+		return newBalance, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, err
+	}
+
+	err = tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance - $1,
 			updated_at = NOW()
@@ -183,12 +419,256 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 		RETURNING balance
 	`, amount, userID).Scan(&newBalance)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, service.ErrUserNotFound
+		return 0, false, service.ErrUserNotFound
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return newBalance, nil
+	return newBalance, false, nil
+}
+
+func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.HoldAmount <= 0 {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if cmd.OrganizationID != nil {
+		return reserveOrganizationBatchImageBalance(ctx, tx, cmd)
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET balance = balance - $1,
+			frozen_balance = COALESCE(frozen_balance, 0) + $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	if err == nil {
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
+		return nil, existsErr
+	} else if !exists {
+		return nil, service.ErrUserNotFound
+	}
+	return nil, service.ErrBatchImageInsufficientBalance
+}
+
+func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.HoldAmount <= 0 && cmd.ActualAmount <= 0 {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if cmd.ActualAmount-cmd.HoldAmount > 0.00000001 {
+		return nil, service.ErrBatchImageSettlementCostExceedsHold
+	}
+	if cmd.OrganizationID != nil {
+		return captureOrganizationBatchImageBalance(ctx, tx, cmd)
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET balance = balance
+				+ CASE WHEN $1 > $2 THEN $1 - $2 ELSE 0 END
+				- CASE WHEN $2 > $1 THEN $2 - $1 ELSE 0 END,
+			frozen_balance = COALESCE(frozen_balance, 0) - $1,
+			updated_at = NOW()
+		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, cmd.ActualAmount, cmd.UserID).Scan(&balance, &frozen)
+	if err == nil {
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
+		return nil, existsErr
+	} else if !exists {
+		return nil, service.ErrUserNotFound
+	}
+	return nil, errors.New("batch image frozen balance is insufficient")
+}
+
+func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	if cmd.HoldAmount <= 0 {
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	// 释放前校验该 job 确实预留过 hold（hold request id 已被 claim），
+	// 防止从未成功冻结的 job 触发"幻影释放"，从其他用户的冻结资金池中凭空生成余额。
+	held, heldErr := batchImageHoldClaimExists(ctx, tx, service.BatchImageHoldRequestID(cmd.BatchID), cmd.APIKeyID)
+	if heldErr != nil {
+		return nil, heldErr
+	}
+	if !held {
+		logger.LegacyPrintf("repository.usage_billing", "[BatchImage] release skipped, hold was never reserved: batch=%s", cmd.BatchID)
+		return &service.BatchImageBalanceHoldResult{}, nil
+	}
+	if cmd.OrganizationID != nil {
+		return releaseOrganizationBatchImageBalance(ctx, tx, cmd)
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET balance = balance + $1,
+			frozen_balance = COALESCE(frozen_balance, 0) - $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	if err == nil {
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
+		return nil, existsErr
+	} else if !exists {
+		return nil, service.ErrUserNotFound
+	}
+	return nil, errors.New("batch image frozen balance is insufficient")
+}
+
+func reserveOrganizationBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	organizationID := *cmd.OrganizationID
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE organizations
+		SET balance = balance - $1,
+			frozen_balance = COALESCE(frozen_balance, 0) + $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND status = 'active' AND balance >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, organizationID).Scan(&balance, &frozen)
+	if err == nil {
+		if _, err = tx.ExecContext(ctx, `
+			INSERT INTO organization_balance_transactions
+				(organization_id, actor_user_id, type, reference_type, reference_id, amount, balance_after, notes)
+			VALUES ($1, $2, 'hold', 'batch_image_hold', $3, $4, $5, '')
+		`, organizationID, cmd.UserID, cmd.BatchID, -cmd.HoldAmount, balance); err != nil {
+			return nil, err
+		}
+		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var exists bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM organizations WHERE id = $1 AND deleted_at IS NULL AND status = 'active')`, organizationID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, service.ErrOrganizationInactive
+	}
+	return nil, service.ErrBatchImageInsufficientBalance
+}
+
+func captureOrganizationBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	organizationID := *cmd.OrganizationID
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE organizations
+		SET balance = balance + ($1 - $2),
+			frozen_balance = COALESCE(frozen_balance, 0) - $1,
+			updated_at = NOW()
+		WHERE id = $3 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, cmd.ActualAmount, organizationID).Scan(&balance, &frozen)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errors.New("organization batch image frozen balance is insufficient")
+		}
+		return nil, err
+	}
+	adjustment := cmd.HoldAmount - cmd.ActualAmount
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO organization_balance_transactions
+			(organization_id, actor_user_id, type, reference_type, reference_id, amount, balance_after, notes)
+		VALUES ($1, $2, 'usage', 'batch_image_capture', $3, $4, $5, '')
+	`, organizationID, cmd.UserID, cmd.BatchID, adjustment, balance); err != nil {
+		return nil, err
+	}
+	if cmd.ActualAmount > 0 {
+		if err = incrementOrganizationMemberMonthlyUsage(ctx, tx, organizationID, cmd.UserID, cmd.ActualAmount); err != nil {
+			return nil, err
+		}
+	}
+	return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+}
+
+func releaseOrganizationBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	organizationID := *cmd.OrganizationID
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE organizations
+		SET balance = balance + $1,
+			frozen_balance = COALESCE(frozen_balance, 0) - $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND COALESCE(frozen_balance, 0) >= $1
+		RETURNING balance, frozen_balance
+	`, cmd.HoldAmount, organizationID).Scan(&balance, &frozen)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errors.New("organization batch image frozen balance is insufficient")
+		}
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO organization_balance_transactions
+			(organization_id, actor_user_id, type, reference_type, reference_id, amount, balance_after, notes)
+		VALUES ($1, $2, 'release', 'batch_image_release', $3, $4, $5, '')
+	`, organizationID, cmd.UserID, cmd.BatchID, cmd.HoldAmount, balance); err != nil {
+		return nil, err
+	}
+	return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
+}
+
+// batchImageHoldClaimExists 检查 hold request id 是否已在 dedup（或归档）表中被 claim，
+// 即该 batch 的冻结操作确实成功提交过。
+func batchImageHoldClaimExists(ctx context.Context, tx *sql.Tx, holdRequestID string, apiKeyID int64) (bool, error) {
+	var exists int
+	err := tx.QueryRowContext(ctx, `
+		SELECT 1
+		FROM usage_billing_dedup
+		WHERE request_id = $1 AND api_key_id = $2
+	`, holdRequestID, apiKeyID).Scan(&exists)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	err = tx.QueryRowContext(ctx, `
+		SELECT 1
+		FROM usage_billing_dedup_archive
+		WHERE request_id = $1 AND api_key_id = $2
+	`, holdRequestID, apiKeyID).Scan(&exists)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, err
+}
+
+func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, error) {
+	var exists int
+	err := tx.QueryRowContext(ctx, `
+		SELECT 1
+		FROM users
+		WHERE id = $1 AND deleted_at IS NULL
+	`, userID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {

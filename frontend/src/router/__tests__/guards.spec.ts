@@ -185,9 +185,9 @@ describe('路由守卫逻辑', () => {
       expect(redirect).toBeNull()
     })
 
-    it('访问 /home 公开页面允许通过', () => {
-      const redirect = simulateGuard('/home', { requiresAuth: false }, authState)
-      expect(redirect).toBeNull()
+    it('访问 /home 重定向到 /login', () => {
+      const redirect = simulateGuard('/home', {}, authState)
+      expect(redirect).toBe('/login')
     })
   })
 
@@ -344,7 +344,7 @@ describe('路由守卫逻辑', () => {
         backendModeEnabled: true,
         hasPendingAuthSession: false,
       }
-      const redirect = simulateGuard('/home', { requiresAuth: false }, authState)
+      const redirect = simulateGuard('/home', {}, authState)
       expect(redirect).toBe('/login')
     })
 

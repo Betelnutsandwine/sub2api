@@ -28,22 +28,27 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
-	ID          int64
-	UserID      int64
-	Key         string
-	Name        string
-	GroupID     *int64
-	Status      string
-	IPWhitelist []string
-	IPBlacklist []string
+	ID             int64
+	UserID         int64
+	OrganizationID *int64
+	Key            string
+	Name           string
+	GroupID        *int64
+	Status         string
+	IPWhitelist    []string
+	IPBlacklist    []string
 	// 预编译的 IP 规则，用于认证热路径避免重复 ParseIP/ParseCIDR。
-	CompiledIPWhitelist *ip.CompiledIPRules `json:"-"`
-	CompiledIPBlacklist *ip.CompiledIPRules `json:"-"`
-	LastUsedAt          *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	User                *User
-	Group               *Group
+	CompiledIPWhitelist      *ip.CompiledIPRules `json:"-"`
+	CompiledIPBlacklist      *ip.CompiledIPRules `json:"-"`
+	LastUsedAt               *time.Time
+	LastUsedIP               *string
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+	User                     *User
+	Group                    *Group
+	CurrentConcurrency       int
+	Organization             *OrganizationBillingContext
+	OrganizationSubscription *UserSubscription
 
 	// Quota fields
 	Quota     float64    // Quota limit in USD (0 = unlimited)
@@ -60,6 +65,76 @@ type APIKey struct {
 	Window5hStart *time.Time // Start of current 5h window
 	Window1dStart *time.Time // Start of current 1d window
 	Window7dStart *time.Time // Start of current 7d window
+}
+
+// OrganizationBillingContext is the immutable auth snapshot used by the gateway.
+// Membership changes invalidate the API key snapshot before subsequent requests.
+type OrganizationBillingContext struct {
+	ID                      int64
+	Name                    string
+	Status                  string
+	Balance                 float64
+	MemberRole              string
+	MemberStatus            string
+	DefaultMonthlyBudgetUSD float64
+	MemberMonthlyBudgetUSD  *float64
+	MonthlyUsedUSD          float64
+	DefaultRPMLimit         int
+	MemberRPMLimit          *int
+	AllowedGroups           []int64
+	PlatformQuotas          map[string]OrganizationPlatformQuotaContext
+}
+
+type OrganizationPlatformQuotaContext struct {
+	DailyLimitUSD      *float64
+	WeeklyLimitUSD     *float64
+	MonthlyLimitUSD    *float64
+	DailyUsageUSD      float64
+	WeeklyUsageUSD     float64
+	MonthlyUsageUSD    float64
+	DailyWindowStart   *time.Time
+	WeeklyWindowStart  *time.Time
+	MonthlyWindowStart *time.Time
+}
+
+type BillingSubject struct {
+	Kind string `json:"kind"`
+	ID   int64  `json:"id"`
+}
+
+const (
+	BillingSubjectUser         = "user"
+	BillingSubjectOrganization = "organization"
+)
+
+func (k *APIKey) BillingSubject() BillingSubject {
+	if k != nil && k.OrganizationID != nil {
+		return BillingSubject{Kind: BillingSubjectOrganization, ID: *k.OrganizationID}
+	}
+	if k == nil {
+		return BillingSubject{Kind: BillingSubjectUser}
+	}
+	return BillingSubject{Kind: BillingSubjectUser, ID: k.UserID}
+}
+
+func (o *OrganizationBillingContext) EffectiveMonthlyBudgetUSD() float64 {
+	if o == nil {
+		return 0
+	}
+	if o.MemberMonthlyBudgetUSD != nil {
+		return *o.MemberMonthlyBudgetUSD
+	}
+	return o.DefaultMonthlyBudgetUSD
+}
+
+func (o *OrganizationBillingContext) EffectiveRPMLimit() int {
+	if o == nil {
+		return 0
+	}
+	if o.MemberRPMLimit != nil {
+		return *o.MemberRPMLimit
+	}
+	return o.DefaultRPMLimit
 }
 
 func (k *APIKey) IsActive() bool {

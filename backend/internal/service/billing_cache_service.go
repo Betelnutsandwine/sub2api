@@ -33,9 +33,12 @@ var (
 	// 选用 429 而非 403：限额耗尽属于"暂时性资源用尽，重试可恢复"的场景（RFC 6585），
 	// 大量 SDK（如 OpenAI 兼容客户端）只对 429 触发自动退避并读取 Retry-After，
 	// 用 403 会被视为"权限不足，重试无意义"导致客户端直接报错且不退避。
-	ErrUserPlatformDailyQuotaExhausted   = infraerrors.TooManyRequests("USER_PLATFORM_DAILY_QUOTA_EXHAUSTED", "Daily usage quota exhausted for this platform.")
-	ErrUserPlatformWeeklyQuotaExhausted  = infraerrors.TooManyRequests("USER_PLATFORM_WEEKLY_QUOTA_EXHAUSTED", "Weekly usage quota exhausted for this platform.")
-	ErrUserPlatformMonthlyQuotaExhausted = infraerrors.TooManyRequests("USER_PLATFORM_MONTHLY_QUOTA_EXHAUSTED", "Monthly usage quota exhausted for this platform.")
+	ErrUserPlatformDailyQuotaExhausted           = infraerrors.TooManyRequests("USER_PLATFORM_DAILY_QUOTA_EXHAUSTED", "Daily usage quota exhausted for this platform.")
+	ErrUserPlatformWeeklyQuotaExhausted          = infraerrors.TooManyRequests("USER_PLATFORM_WEEKLY_QUOTA_EXHAUSTED", "Weekly usage quota exhausted for this platform.")
+	ErrUserPlatformMonthlyQuotaExhausted         = infraerrors.TooManyRequests("USER_PLATFORM_MONTHLY_QUOTA_EXHAUSTED", "Monthly usage quota exhausted for this platform.")
+	ErrOrganizationPlatformDailyQuotaExhausted   = infraerrors.TooManyRequests("ORGANIZATION_PLATFORM_DAILY_QUOTA_EXHAUSTED", "Organization daily usage quota exhausted for this platform.")
+	ErrOrganizationPlatformWeeklyQuotaExhausted  = infraerrors.TooManyRequests("ORGANIZATION_PLATFORM_WEEKLY_QUOTA_EXHAUSTED", "Organization weekly usage quota exhausted for this platform.")
+	ErrOrganizationPlatformMonthlyQuotaExhausted = infraerrors.TooManyRequests("ORGANIZATION_PLATFORM_MONTHLY_QUOTA_EXHAUSTED", "Organization monthly usage quota exhausted for this platform.")
 )
 
 // subscriptionCacheData 订阅缓存数据结构（内部使用）
@@ -94,6 +97,11 @@ type cacheWriteTask struct {
 // apiKeyRateLimitLoader defines the interface for loading rate limit data from DB.
 type apiKeyRateLimitLoader interface {
 	GetRateLimitData(ctx context.Context, keyID int64) (*APIKeyRateLimitData, error)
+}
+
+type subscriptionCacheInvalidationPubSub interface {
+	PublishSubscriptionCacheInvalidation(ctx context.Context, cacheKey string) error
+	SubscribeSubscriptionCacheInvalidation(ctx context.Context, handler func(cacheKey string)) error
 }
 
 // BillingCacheService 计费缓存服务
@@ -525,6 +533,28 @@ func (s *BillingCacheService) InvalidateSubscription(ctx context.Context, userID
 	return nil
 }
 
+func (s *BillingCacheService) PublishSubscriptionCacheInvalidation(ctx context.Context, cacheKey string) error {
+	if s.cache == nil {
+		return nil
+	}
+	pubsub, ok := s.cache.(subscriptionCacheInvalidationPubSub)
+	if !ok {
+		return nil
+	}
+	return pubsub.PublishSubscriptionCacheInvalidation(ctx, cacheKey)
+}
+
+func (s *BillingCacheService) SubscribeSubscriptionCacheInvalidation(ctx context.Context, handler func(cacheKey string)) error {
+	if s.cache == nil {
+		return nil
+	}
+	pubsub, ok := s.cache.(subscriptionCacheInvalidationPubSub)
+	if !ok {
+		return nil
+	}
+	return pubsub.SubscribeSubscriptionCacheInvalidation(ctx, handler)
+}
+
 // InvalidateAPIKeyRateLimit invalidates the Redis rate-limit usage cache for an API key.
 func (s *BillingCacheService) InvalidateAPIKeyRateLimit(ctx context.Context, keyID int64) error {
 	if s.cache == nil {
@@ -713,6 +743,9 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 	if s.circuitBreaker != nil && !s.circuitBreaker.Allow() {
 		return ErrBillingServiceUnavailable
 	}
+	if apiKey != nil && apiKey.Organization != nil {
+		return s.checkOrganizationBillingEligibility(ctx, user, apiKey, group, subscription, platform)
+	}
 
 	// 判断计费模式
 	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
@@ -746,6 +779,80 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		return err
 	}
 
+	return nil
+}
+
+type organizationRPMCounter interface {
+	IncrementOrganizationMemberRPM(ctx context.Context, organizationID, userID int64) (int, error)
+}
+
+func (s *BillingCacheService) checkOrganizationBillingEligibility(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, platform string) error {
+	org := apiKey.Organization
+	if org.Status != OrganizationStatusActive {
+		return ErrOrganizationInactive
+	}
+	if org.MemberStatus != OrganizationMemberActive {
+		return ErrOrganizationForbidden
+	}
+	budget := org.EffectiveMonthlyBudgetUSD()
+	if budget > 0 && org.MonthlyUsedUSD >= budget {
+		return ErrOrganizationBudgetExceeded
+	}
+	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil && subscription.OrganizationID != nil
+	if isSubscriptionMode {
+		if !subscription.IsActive() {
+			return ErrSubscriptionInvalid
+		}
+		if group.HasDailyLimit() && subscription.DailyUsageUSD >= *group.DailyLimitUSD {
+			return ErrDailyLimitExceeded
+		}
+		if group.HasWeeklyLimit() && subscription.WeeklyUsageUSD >= *group.WeeklyLimitUSD {
+			return ErrWeeklyLimitExceeded
+		}
+		if group.HasMonthlyLimit() && subscription.MonthlyUsageUSD >= *group.MonthlyLimitUSD {
+			return ErrMonthlyLimitExceeded
+		}
+	} else if s.balanceBelowEligibilityThreshold(org.Balance) {
+		return ErrInsufficientBalance
+	}
+	if !isSubscriptionMode && platform != "" {
+		if quota, ok := org.PlatformQuotas[platform]; ok {
+			now := timezone.Now()
+			dailyUsage, weeklyUsage, monthlyUsage := quota.DailyUsageUSD, quota.WeeklyUsageUSD, quota.MonthlyUsageUSD
+			if quota.DailyWindowStart == nil || quota.DailyWindowStart.Before(timezone.StartOfDay(now)) {
+				dailyUsage = 0
+			}
+			if quota.WeeklyWindowStart == nil || quota.WeeklyWindowStart.Before(timezone.StartOfWeek(now)) {
+				weeklyUsage = 0
+			}
+			if quota.MonthlyWindowStart == nil || quota.MonthlyWindowStart.Before(timezone.StartOfMonth(now)) {
+				monthlyUsage = 0
+			}
+			if quota.DailyLimitUSD != nil && dailyUsage >= *quota.DailyLimitUSD {
+				return withWindowResetsMetadata(ErrOrganizationPlatformDailyQuotaExhausted, nextDailyReset(now))
+			}
+			if quota.WeeklyLimitUSD != nil && weeklyUsage >= *quota.WeeklyLimitUSD {
+				return withWindowResetsMetadata(ErrOrganizationPlatformWeeklyQuotaExhausted, nextWeeklyReset(now))
+			}
+			if quota.MonthlyLimitUSD != nil && monthlyUsage >= *quota.MonthlyLimitUSD {
+				return withWindowResetsMetadata(ErrOrganizationPlatformMonthlyQuotaExhausted, nextMonthlyResetFrom(quota.MonthlyWindowStart, now))
+			}
+		}
+	}
+	if apiKey.HasRateLimits() {
+		if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
+			return err
+		}
+	}
+	limit := org.EffectiveRPMLimit()
+	if limit > 0 {
+		if counter, ok := s.userRPMCache.(organizationRPMCounter); ok {
+			count, err := counter.IncrementOrganizationMemberRPM(ctx, org.ID, user.ID)
+			if err == nil && count > limit {
+				return ErrUserRPMExceeded
+			}
+		}
+	}
 	return nil
 }
 
@@ -833,6 +940,21 @@ func (s *BillingCacheService) checkRPM(ctx context.Context, user *User, group *G
 	return nil
 }
 
+func (s *BillingCacheService) minimumBalanceReserve() float64 {
+	if s == nil || s.cfg == nil || s.cfg.Billing.MinimumBalanceReserve <= 0 {
+		return 0
+	}
+	return s.cfg.Billing.MinimumBalanceReserve
+}
+
+func (s *BillingCacheService) balanceBelowEligibilityThreshold(balance float64) bool {
+	if balance <= 0 {
+		return true
+	}
+	minimumReserve := s.minimumBalanceReserve()
+	return minimumReserve > 0 && balance < minimumReserve
+}
+
 // checkBalanceEligibility 检查余额模式资格
 func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userID int64) error {
 	balance, err := s.GetUserBalance(ctx, userID)
@@ -847,7 +969,7 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, userI
 		s.circuitBreaker.OnSuccess()
 	}
 
-	if balance <= 0 {
+	if s.balanceBelowEligibilityThreshold(balance) {
 		return ErrInsufficientBalance
 	}
 

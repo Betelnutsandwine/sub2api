@@ -1,4 +1,4 @@
-# sub2api 项目开发指南
+# TokenHub 项目开发指南
 
 > 本文档记录项目环境配置、常见坑点和注意事项，供 Claude Code 和团队成员参考。
 
@@ -6,8 +6,8 @@
 
 | 项目 | 说明 |
 |------|------|
-| **上游仓库** | Wei-Shaw/sub2api |
-| **Fork 仓库** | bayma888/sub2api-bmai |
+| **上游仓库** | Wei-Shaw/token-hub |
+| **Fork 仓库** | bayma888/tokenhub-bmai |
 | **技术栈** | Go 后端 (Ent ORM + Gin) + Vue3 前端 (pnpm) |
 | **数据库** | PostgreSQL 16 + Redis |
 | **包管理** | 后端: go modules, 前端: **pnpm**（不是 npm） |
@@ -21,7 +21,7 @@
 | 端口 | 5432 |
 | psql 路径 | `C:\Program Files\PostgreSQL\16\bin\psql.exe` |
 | pg_hba.conf | `C:\Program Files\PostgreSQL\16\data\pg_hba.conf` |
-| 数据库凭据 | user=`sub2api`, password=`sub2api`, dbname=`sub2api` |
+| 数据库凭据 | user=`tokenhub`, password=`tokenhub`, dbname=`tokenhub` |
 | 超级用户 | user=`postgres`, password=`postgres` |
 
 ### Redis
@@ -114,7 +114,7 @@ psql -c "INSERT INTO users ... VALUES ('$2a$10$...')"
 
 # 正确做法
 echo "INSERT INTO users ... VALUES ('\$2a\$10\$...')" > temp.sql
-psql -U sub2api -h 127.0.0.1 -d sub2api -f temp.sql
+psql -U tokenhub -h 127.0.0.1 -d tokenhub -f temp.sql
 ```
 
 ---
@@ -148,7 +148,7 @@ psql -f "C:\temp.sql"
 3. 无密码登录并重置
    ```bash
    psql -U postgres -h 127.0.0.1
-   ALTER USER sub2api WITH PASSWORD 'sub2api';
+   ALTER USER tokenhub WITH PASSWORD 'tokenhub';
    ALTER USER postgres WITH PASSWORD 'postgres';
    ```
 4. 改回 `scram-sha-256` 并重启
@@ -249,7 +249,7 @@ git add ent/       # 生成的文件也要提交
 
 ```bash
 # 连接数据库
-psql -U sub2api -h 127.0.0.1 -d sub2api
+psql -U tokenhub -h 127.0.0.1 -d tokenhub
 
 # 查看所有用户
 psql -U postgres -h 127.0.0.1 -c "\du"
@@ -258,7 +258,7 @@ psql -U postgres -h 127.0.0.1 -c "\du"
 psql -U postgres -h 127.0.0.1 -c "\l"
 
 # 执行 SQL 文件
-psql -U sub2api -h 127.0.0.1 -d sub2api -f migration.sql
+psql -U tokenhub -h 127.0.0.1 -d tokenhub -f migration.sql
 ```
 
 ### Git 操作
@@ -292,6 +292,28 @@ pnpm dev
 pnpm build
 ```
 
+### Docker 本地调试提速
+
+```powershell
+# 仅重启应用容器，不重新编译
+.\tools\restart-tokenhub.ps1
+
+# 重建本地镜像并只更新 tokenhub 应用容器
+.\tools\rebuild-tokenhub.ps1
+
+# Docker Hub 访问慢或超时时，使用镜像源构建
+.\tools\rebuild-tokenhub.ps1 -RegistryMirror docker.m.daocloud.io/library
+
+# 必须完全绕过缓存时才用
+.\tools\rebuild-tokenhub.ps1 -NoCache
+```
+
+建议：
+- 配置或环境变量变更：优先用 `restart-tokenhub.ps1`。
+- 后端或需要嵌入前端的发布包变更：用 `rebuild-tokenhub.ps1`，它会复用 Docker BuildKit 的 pnpm / Go 缓存。
+- 纯前端页面调试：优先 `cd frontend && pnpm dev`，让 Vite HMR 增量更新，不要每次 `docker compose up --build`。
+- 数据库和 Redis 已经运行时，不要反复 down/up；只重启 `tokenhub` 应用容器即可。
+
 ### 后端操作
 
 ```bash
@@ -313,7 +335,7 @@ golangci-lint run ./...
 ## 六、项目结构速览
 
 ```
-sub2api-bmai/
+tokenhub-bmai/
 ├── backend/
 │   ├── cmd/server/          # 主程序入口
 │   ├── ent/                 # Ent ORM 生成代码
@@ -340,7 +362,7 @@ sub2api-bmai/
 
 ## 七、参考资源
 
-- [上游仓库](https://github.com/Wei-Shaw/sub2api)
+- [上游仓库](https://github.com/Wei-Shaw/token-hub)
 - [Ent 文档](https://entgo.io/docs/getting-started)
 - [Vue3 文档](https://vuejs.org/)
 - [pnpm 文档](https://pnpm.io/)

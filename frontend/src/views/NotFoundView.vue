@@ -1,16 +1,8 @@
 <template>
   <div
-    class="relative flex min-h-screen items-center justify-center overflow-hidden bg-gray-50 px-4 dark:bg-dark-950"
+    class="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#f4f7f7] px-4 dark:bg-dark-950"
   >
-    <!-- Background Decoration -->
-    <div class="pointer-events-none absolute inset-0 overflow-hidden">
-      <div
-        class="absolute -right-40 -top-40 h-80 w-80 rounded-full bg-primary-400/10 blur-3xl"
-      ></div>
-      <div
-        class="absolute -bottom-40 -left-40 h-80 w-80 rounded-full bg-primary-500/10 blur-3xl"
-      ></div>
-    </div>
+    <div class="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(20,184,166,0.055)_1px,transparent_1px),linear-gradient(90deg,rgba(20,184,166,0.055)_1px,transparent_1px)] bg-[size:48px_48px]"></div>
 
     <div class="relative z-10 w-full max-w-md text-center">
       <!-- 404 Display -->
@@ -21,7 +13,7 @@
           >
           <div class="absolute inset-0 flex items-center justify-center">
             <div
-              class="flex h-24 w-24 items-center justify-center rounded-2xl bg-gradient-to-br from-primary-500 to-primary-600 shadow-lg shadow-primary-500/30"
+              class="flex h-24 w-24 items-center justify-center rounded-lg bg-gradient-to-br from-primary-500 to-primary-400 shadow-lg shadow-primary-500/25"
             >
               <svg
                 class="h-12 w-12 text-white"

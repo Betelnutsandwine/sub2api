@@ -31,6 +31,7 @@ import (
 var (
 	ErrUserNotFound             = infraerrors.NotFound("USER_NOT_FOUND", "user not found")
 	ErrPasswordIncorrect        = infraerrors.BadRequest("PASSWORD_INCORRECT", "current password is incorrect")
+	ErrBalanceNegative          = infraerrors.BadRequest("BALANCE_NEGATIVE", "balance cannot be negative")
 	ErrInsufficientPerms        = infraerrors.Forbidden("INSUFFICIENT_PERMISSIONS", "insufficient permissions")
 	ErrNotifyCodeUserRateLimit  = infraerrors.TooManyRequests("NOTIFY_CODE_USER_RATE_LIMIT", "too many verification codes requested, please try again later")
 	ErrAvatarInvalid            = infraerrors.BadRequest("AVATAR_INVALID", "avatar must be a valid image data URL or http(s) URL")
@@ -45,9 +46,11 @@ var (
 )
 
 const (
-	maxNotifyEmails      = 3 // Maximum number of notification emails per user
-	maxInlineAvatarBytes = 100 * 1024
-	targetAvatarBytes    = 20 * 1024
+	maxNotifyEmails        = 3 // Maximum number of notification emails per user
+	maxInlineAvatarBytes   = 100 * 1024
+	targetAvatarBytes      = 20 * 1024
+	maxProfilePhoneRunes   = 32
+	maxProfileCompanyRunes = 120
 
 	// User-level rate limiting for notify email verification codes
 	notifyCodeUserRateLimit  = 5
@@ -83,14 +86,64 @@ type UserListFilters struct {
 	IncludeDeleted bool
 }
 
+// UserUpdateFields 声明 UserRepository.Update 允许写回的列。
+//
+// 未声明的列保持数据库当前值，不会被调用方手里的快照覆盖。用户行上有多条
+// 不经过 Update 的原子写入路径（DeductBalance/UpdateBalance 扣加余额、
+// UpdateConcurrency、BatchUpdateLimits、UpdateUserLastActiveAt 等），
+// status/role 也可能被其他流程并发改写。若 Update 无条件整行回写，
+// 一次"读-改-写"就会静默回滚这些并发结果（lost update），
+// 因此每个调用方必须显式声明它真正要改的列。
+//
+// 注意这里没有 balance / total_recharged：余额只能经由 AdjustBalance、
+// SetBalance、UpdateBalance、DeductBalance 等原子接口修改，Update 永远不碰它们。
+type UserUpdateFields struct {
+	Email        bool
+	Username     bool
+	Notes        bool
+	PasswordHash bool
+	Role         bool
+	Status       bool
+	Concurrency  bool
+	RPMLimit     bool
+	SignupSource bool
+	LastLoginAt  bool
+	LastActiveAt bool
+	// BalanceNotifySettings 覆盖 balance_notify_enabled / _threshold_type / _threshold。
+	BalanceNotifySettings bool
+	// BalanceNotifyExtraEmails 与上一项分开，避免"改通知阈值"覆盖并发的"加通知邮箱"。
+	BalanceNotifyExtraEmails bool
+	// ProfileSettings 覆盖扩展资料、通知偏好和协议确认时间。
+	ProfileSettings bool
+	// AllowedGroups 为 true 时才同步 user_allowed_groups 关联表。
+	AllowedGroups bool
+}
+
+// BalanceChange 记录一次余额变更前后的值。
+type BalanceChange struct {
+	Old float64
+	New float64
+}
+
+// IsEmpty 报告该次 Update 是否不写任何列（此时仓储直接返回，不产生写操作）。
+func (f UserUpdateFields) IsEmpty() bool {
+	return f == UserUpdateFields{}
+}
+
 type UserRepository interface {
 	Create(ctx context.Context, user *User) error
+	// CreateWithEmailAliasGuard 创建用户，并在邮箱唯一性锁内复查"收件箱身份"是否已被占用
+	// （+别名 / Gmail 点号 / FQDN 根点变体，见 NormalizeEmailForAliasDedup），
+	// 冲突时返回 ErrEmailExists。仅注册路径使用：同一收件箱的多个别名变体并发注册时，
+	// 服务层的前置查重会同时通过，必须由这里串行化兜底。管理员建号仍走 Create，不受限制。
+	CreateWithEmailAliasGuard(ctx context.Context, user *User) error
 	GetByID(ctx context.Context, id int64) (*User, error)
 	// GetByIDIncludeDeleted 绕过软删除过滤按 ID 取用户（含已删）。仅供管理员审计/usage 点击使用。
 	GetByIDIncludeDeleted(ctx context.Context, id int64) (*User, error)
 	GetByEmail(ctx context.Context, email string) (*User, error)
 	GetFirstAdmin(ctx context.Context) (*User, error)
-	Update(ctx context.Context, user *User) error
+	// Update 只写 fields 中显式声明的列，其余列保持库中当前值。
+	Update(ctx context.Context, user *User, fields UserUpdateFields) error
 	Delete(ctx context.Context, id int64) error
 	GetUserAvatar(ctx context.Context, userID int64) (*UserAvatar, error)
 	UpsertUserAvatar(ctx context.Context, userID int64, input UpsertUserAvatarInput) (*UserAvatar, error)
@@ -104,10 +157,20 @@ type UserRepository interface {
 
 	UpdateBalance(ctx context.Context, id int64, amount float64) error
 	DeductBalance(ctx context.Context, id int64, amount float64) error
+	// AdjustBalance 原子地把 delta 累加到余额上，并返回变更前后的值。结果为负时
+	// 拒绝写入并返回 ErrBalanceNegative。管理员的加/扣款必须走这里而不是
+	// "读余额→算新值→整行写回"，否则并发的计费扣款会被旧快照抹掉。
+	AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error)
+	// SetBalance 原子地把余额置为 value（value 必须 >= 0），返回变更前后的值。
+	SetBalance(ctx context.Context, id int64, value float64) (BalanceChange, error)
 	UpdateConcurrency(ctx context.Context, id int64, amount int) error
 	BatchSetConcurrency(ctx context.Context, userIDs []int64, value int) (int, error)
 	BatchAddConcurrency(ctx context.Context, userIDs []int64, delta int) (int, error)
+	BatchUpdateLimits(ctx context.Context, userIDs []int64, concurrency, rpmLimit *int) (int, error)
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
+	// ExistsByEmailAlias 判断是否已有账号与该邮箱指向同一收件箱（+别名 / Gmail 点号 /
+	// FQDN 根点变体，见 NormalizeEmailForAliasDedup）。用于注册与发送验证码前的查重。
+	ExistsByEmailAlias(ctx context.Context, email string) (bool, error)
 	RemoveGroupFromAllowedGroups(ctx context.Context, groupID int64) (int64, error)
 	// AddGroupToAllowedGroups 将指定分组增量添加到用户的 allowed_groups（幂等，冲突忽略）
 	AddGroupToAllowedGroups(ctx context.Context, userID int64, groupID int64) error
@@ -120,6 +183,14 @@ type UserRepository interface {
 	UpdateTotpSecret(ctx context.Context, userID int64, encryptedSecret *string) error
 	EnableTotp(ctx context.Context, userID int64) error
 	DisableTotp(ctx context.Context, userID int64) error
+}
+
+// RedeemUserAdjustmentRepository provides the atomic, floor-at-zero updates
+// used by negative-value redeem codes. It is intentionally narrower than
+// UserRepository because normal usage billing is allowed to overdraw.
+type RedeemUserAdjustmentRepository interface {
+	ApplyRedeemBalanceAdjustment(ctx context.Context, id int64, delta float64) error
+	ApplyRedeemConcurrencyAdjustment(ctx context.Context, id int64, delta int) error
 }
 
 type UserAuthIdentityRecord struct {
@@ -177,12 +248,26 @@ const (
 
 // UpdateProfileRequest 更新用户资料请求
 type UpdateProfileRequest struct {
-	Email                  *string  `json:"email"`
-	Username               *string  `json:"username"`
-	AvatarURL              *string  `json:"avatar_url"`
-	Concurrency            *int     `json:"concurrency"`
-	BalanceNotifyEnabled   *bool    `json:"balance_notify_enabled"`
-	BalanceNotifyThreshold *float64 `json:"balance_notify_threshold"`
+	Email                          *string  `json:"email"`
+	Username                       *string  `json:"username"`
+	AvatarURL                      *string  `json:"avatar_url"`
+	Concurrency                    *int     `json:"concurrency"`
+	BalanceNotifyEnabled           *bool    `json:"balance_notify_enabled"`
+	BalanceNotifyThreshold         *float64 `json:"balance_notify_threshold"`
+	Phone                          *string  `json:"phone"`
+	Company                        *string  `json:"company"`
+	PreferredLanguage              *string  `json:"preferred_language"`
+	UITheme                        *string  `json:"ui_theme"`
+	CallAnomalyNotifyEnabled       *bool    `json:"call_anomaly_notify_enabled"`
+	RechargeNotifyEnabled          *bool    `json:"recharge_notify_enabled"`
+	ModelPriceNotifyEnabled        *bool    `json:"model_price_notify_enabled"`
+	SystemMaintenanceNotifyEnabled *bool    `json:"system_maintenance_notify_enabled"`
+	APISecurityNotifyEnabled       *bool    `json:"api_security_notify_enabled"`
+}
+
+type userLoginRecordRepository interface {
+	RecordUserLogin(ctx context.Context, input UserLoginRecordInput) error
+	ListUserLoginRecords(ctx context.Context, userID int64, limit int) ([]UserLoginRecord, error)
 }
 
 type UserAvatar struct {
@@ -217,10 +302,18 @@ type ChangePasswordRequest struct {
 type UserService struct {
 	userRepo             UserRepository
 	settingRepo          SettingRepository
+	notificationEmailSvc *NotificationEmailService
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	billingCache         BillingCache
 	lastActiveTouchL1    sync.Map
 	lastActiveTouchSF    singleflight.Group
+}
+
+// SetNotificationEmailService enables best-effort account security emails.
+func (s *UserService) SetNotificationEmailService(notificationEmailSvc *NotificationEmailService) {
+	if s != nil {
+		s.notificationEmailSvc = notificationEmailSvc
+	}
 }
 
 // NewUserService 创建用户服务实例
@@ -251,6 +344,9 @@ func (s *UserService) GetProfile(ctx context.Context, userID int64) (*User, erro
 	normalizeLoadedUserTokenVersion(user)
 	if err := s.hydrateUserAvatar(ctx, user); err != nil {
 		return nil, fmt.Errorf("get user avatar: %w", err)
+	}
+	if err := s.hydrateUserLoginRecords(ctx, user); err != nil {
+		return nil, fmt.Errorf("get user login records: %w", err)
 	}
 	return user, nil
 }
@@ -426,6 +522,10 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 	}
 	oldConcurrency := user.Concurrency
 
+	// fields 只登记本次请求真正带上的字段。余额、状态等列不由这里回写，
+	// 否则并发的扣费与状态变更会被这份快照回滚。
+	var fields UserUpdateFields
+
 	// 更新字段
 	if req.Email != nil {
 		// 检查新邮箱是否已被使用
@@ -437,10 +537,12 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 			return nil, oldConcurrency, ErrEmailExists
 		}
 		user.Email = *req.Email
+		fields.Email = true
 	}
 
 	if req.Username != nil {
 		user.Username = *req.Username
+		fields.Username = true
 	}
 
 	if req.AvatarURL != nil {
@@ -453,10 +555,12 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 
 	if req.Concurrency != nil {
 		user.Concurrency = *req.Concurrency
+		fields.Concurrency = true
 	}
 
 	if req.BalanceNotifyEnabled != nil {
 		user.BalanceNotifyEnabled = *req.BalanceNotifyEnabled
+		fields.BalanceNotifySettings = true
 	}
 	if req.BalanceNotifyThreshold != nil {
 		if *req.BalanceNotifyThreshold <= 0 {
@@ -464,13 +568,138 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 		} else {
 			user.BalanceNotifyThreshold = req.BalanceNotifyThreshold
 		}
+		fields.BalanceNotifySettings = true
+	}
+	if req.Phone != nil {
+		phone, err := normalizeProfileFreeText(*req.Phone, maxProfilePhoneRunes, "PROFILE_PHONE_INVALID", "phone is too long")
+		if err != nil {
+			return nil, oldConcurrency, err
+		}
+		user.Phone = phone
+		fields.ProfileSettings = true
+	}
+	if req.Company != nil {
+		company, err := normalizeProfileFreeText(*req.Company, maxProfileCompanyRunes, "PROFILE_COMPANY_INVALID", "company is too long")
+		if err != nil {
+			return nil, oldConcurrency, err
+		}
+		user.Company = company
+		fields.ProfileSettings = true
+	}
+	if req.PreferredLanguage != nil {
+		user.PreferredLanguage = normalizePreferredLanguage(*req.PreferredLanguage)
+		fields.ProfileSettings = true
+	}
+	if req.UITheme != nil {
+		theme, err := normalizeUITheme(*req.UITheme)
+		if err != nil {
+			return nil, oldConcurrency, err
+		}
+		user.UITheme = theme
+		fields.ProfileSettings = true
+	}
+	if req.CallAnomalyNotifyEnabled != nil {
+		user.CallAnomalyNotifyEnabled = *req.CallAnomalyNotifyEnabled
+		fields.ProfileSettings = true
+	}
+	if req.RechargeNotifyEnabled != nil {
+		user.RechargeNotifyEnabled = *req.RechargeNotifyEnabled
+		fields.ProfileSettings = true
+	}
+	if req.ModelPriceNotifyEnabled != nil {
+		user.ModelPriceNotifyEnabled = *req.ModelPriceNotifyEnabled
+		fields.ProfileSettings = true
+	}
+	if req.SystemMaintenanceNotifyEnabled != nil {
+		user.SystemMaintenanceNotifyEnabled = *req.SystemMaintenanceNotifyEnabled
+		fields.ProfileSettings = true
+	}
+	if req.APISecurityNotifyEnabled != nil {
+		user.APISecurityNotifyEnabled = *req.APISecurityNotifyEnabled
+		fields.ProfileSettings = true
 	}
 
-	if err := s.userRepo.Update(ctx, user); err != nil {
+	if err := s.userRepo.Update(ctx, user, fields); err != nil {
 		return nil, oldConcurrency, fmt.Errorf("update user: %w", err)
+	}
+	if err := s.hydrateUserLoginRecords(ctx, user); err != nil {
+		return nil, oldConcurrency, fmt.Errorf("get user login records: %w", err)
 	}
 
 	return user, oldConcurrency, nil
+}
+
+func normalizeProfileFreeText(raw string, maxRunes int, code, message string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if len([]rune(value)) > maxRunes {
+		return "", infraerrors.BadRequest(code, message)
+	}
+	return value, nil
+}
+
+func normalizePreferredLanguage(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "en", "en-us", "english":
+		return "en-US"
+	case "zh", "zh-cn", "zh-hans", "chinese", "":
+		return "zh-CN"
+	default:
+		return "zh-CN"
+	}
+}
+
+func normalizeUITheme(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "system":
+		return "system", nil
+	case "light":
+		return "light", nil
+	case "dark":
+		return "dark", nil
+	default:
+		return "", infraerrors.BadRequest("PROFILE_THEME_INVALID", "theme is invalid")
+	}
+}
+
+func (s *UserService) ConfirmUserAgreement(ctx context.Context, userID int64, document string) (*User, error) {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("get user: %w", err)
+	}
+	now := time.Now().UTC()
+	switch normalizeUserAgreementDocument(document) {
+	case "terms":
+		user.TermsConfirmedAt = &now
+	case "privacy":
+		user.PrivacyConfirmedAt = &now
+	case "platform_spec":
+		user.PlatformSpecConfirmedAt = &now
+	case "all":
+		user.TermsConfirmedAt = &now
+		user.PrivacyConfirmedAt = &now
+		user.PlatformSpecConfirmedAt = &now
+	default:
+		return nil, infraerrors.BadRequest("AGREEMENT_DOCUMENT_INVALID", "agreement document is invalid")
+	}
+	if err := s.userRepo.Update(ctx, user, UserUpdateFields{ProfileSettings: true}); err != nil {
+		return nil, fmt.Errorf("update user agreement: %w", err)
+	}
+	return s.GetProfile(ctx, userID)
+}
+
+func normalizeUserAgreementDocument(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "terms", "term", "tos", "service_terms":
+		return "terms"
+	case "privacy", "privacy_policy":
+		return "privacy"
+	case "platform", "platform_spec", "platform_usage", "usage_spec":
+		return "platform_spec"
+	case "all":
+		return "all"
+	default:
+		return ""
+	}
 }
 
 func (s *UserService) SetAvatar(ctx context.Context, userID int64, raw string) (*UserAvatar, error) {
@@ -953,7 +1182,9 @@ func (s *UserService) ChangePassword(ctx context.Context, userID int64, req Chan
 	// This ensures that any tokens issued before the password change become invalid
 	user.TokenVersion++
 
-	if err := s.userRepo.Update(ctx, user); err != nil {
+	// TokenVersion 没有对应的数据库列（见 resolvedTokenVersion：它由 email+password_hash
+	// 指纹推导），改密写回 password_hash 即可让旧 token 失效。
+	if err := s.userRepo.Update(ctx, user, UserUpdateFields{PasswordHash: true}); err != nil {
 		return fmt.Errorf("update user: %w", err)
 	}
 
@@ -1054,6 +1285,96 @@ func (s *UserService) hydrateUserAvatar(ctx context.Context, user *User) error {
 	return nil
 }
 
+func (s *UserService) hydrateUserLoginRecords(ctx context.Context, user *User) error {
+	if s == nil || s.userRepo == nil || user == nil || user.ID <= 0 {
+		return nil
+	}
+	repo, ok := s.userRepo.(userLoginRecordRepository)
+	if !ok {
+		user.LoginRecords = []UserLoginRecord{}
+		return nil
+	}
+	records, err := repo.ListUserLoginRecords(ctx, user.ID, 8)
+	if err != nil {
+		return err
+	}
+	user.LoginRecords = records
+	return nil
+}
+
+func (s *UserService) RecordUserLogin(ctx context.Context, input UserLoginRecordInput) {
+	if s == nil || s.userRepo == nil || input.UserID <= 0 {
+		return
+	}
+	repo, ok := s.userRepo.(userLoginRecordRepository)
+	if !ok {
+		return
+	}
+	if input.LoginAt.IsZero() {
+		input.LoginAt = time.Now().UTC()
+	}
+	input.Status = strings.TrimSpace(input.Status)
+	if input.Status == "" {
+		input.Status = "success"
+	}
+	if err := repo.RecordUserLogin(ctx, input); err != nil {
+		slog.Warn("record user login failed", "user_id", input.UserID, "error", err)
+		return
+	}
+
+	// Email delivery must never delay or fail an otherwise successful login.
+	go func(login UserLoginRecordInput) {
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s.sendLoginSecurityNotification(notifyCtx, login)
+	}(input)
+}
+
+func (s *UserService) sendLoginSecurityNotification(ctx context.Context, input UserLoginRecordInput) {
+	if s == nil {
+		return
+	}
+	sendLoginSecurityNotification(ctx, s.userRepo, s.notificationEmailSvc, input)
+}
+
+func sendLoginSecurityNotification(ctx context.Context, userRepo UserRepository, notificationEmailSvc *NotificationEmailService, input UserLoginRecordInput) {
+	if userRepo == nil || notificationEmailSvc == nil {
+		return
+	}
+	user, err := userRepo.GetByID(ctx, input.UserID)
+	if err != nil || user == nil || !user.APISecurityNotifyEnabled || strings.TrimSpace(user.Email) == "" {
+		return
+	}
+	loginAt := input.LoginAt
+	if loginAt.IsZero() {
+		loginAt = time.Now().UTC()
+	}
+	if err := notificationEmailSvc.Send(ctx, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthLoginSecurity,
+		Locale:         user.PreferredLanguage,
+		RecipientEmail: user.Email,
+		RecipientName:  user.Username,
+		UserID:         user.ID,
+		SourceType:     "user_login",
+		SourceID:       fmt.Sprintf("%d:%d", user.ID, loginAt.UnixNano()),
+		Variables: map[string]string{
+			"login_time": loginAt.Local().Format("2006-01-02 15:04:05 MST"),
+			"device":     fallbackSecurityDetail(input.Device),
+			"ip_address": fallbackSecurityDetail(input.IPAddress),
+			"region":     fallbackSecurityDetail(input.Region),
+		},
+	}); err != nil {
+		slog.Warn("send login security notification failed", "user_id", input.UserID, "error", err)
+	}
+}
+
+func fallbackSecurityDetail(value string) string {
+	if value = strings.TrimSpace(value); value != "" {
+		return value
+	}
+	return "Unknown"
+}
+
 // List 获取用户列表（管理员功能）
 func (s *UserService) List(ctx context.Context, params pagination.PaginationParams) ([]User, *pagination.PaginationResult, error) {
 	users, pagination, err := s.userRepo.List(ctx, params)
@@ -1108,7 +1429,7 @@ func (s *UserService) UpdateStatus(ctx context.Context, userID int64, status str
 
 	user.Status = status
 
-	if err := s.userRepo.Update(ctx, user); err != nil {
+	if err := s.userRepo.Update(ctx, user, UserUpdateFields{Status: true}); err != nil {
 		return fmt.Errorf("update user: %w", err)
 	}
 	if s.authCacheInvalidator != nil {
@@ -1189,10 +1510,10 @@ func saveNotifyVerifyCode(ctx context.Context, cache EmailCache, email, code str
 
 // sendNotifyVerifyEmail builds and sends the verification email.
 func (s *UserService) sendNotifyVerifyEmail(ctx context.Context, emailService *EmailService, userID int64, email, code, locale string) error {
-	siteName := "Sub2API"
+	siteName := defaultSiteName
 	if s.settingRepo != nil {
-		if name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName); err == nil && name != "" {
-			siteName = name
+		if name, err := s.settingRepo.GetValue(ctx, SettingKeySiteName); err == nil && strings.TrimSpace(name) != "" {
+			siteName = strings.TrimSpace(name)
 		}
 	}
 	if emailService.notificationEmailService != nil {
@@ -1268,7 +1589,7 @@ func (s *UserService) addOrVerifyNotifyEmail(ctx context.Context, userID int64, 
 		if strings.EqualFold(e.Email, email) {
 			if !e.Verified {
 				user.BalanceNotifyExtraEmails[i].Verified = true
-				return s.userRepo.Update(ctx, user)
+				return s.userRepo.Update(ctx, user, UserUpdateFields{BalanceNotifyExtraEmails: true})
 			}
 			return nil // Already verified
 		}
@@ -1281,7 +1602,7 @@ func (s *UserService) addOrVerifyNotifyEmail(ctx context.Context, userID int64, 
 		Disabled: false,
 		Verified: true,
 	})
-	return s.userRepo.Update(ctx, user)
+	return s.userRepo.Update(ctx, user, UserUpdateFields{BalanceNotifyExtraEmails: true})
 }
 
 // RemoveNotifyEmail removes an email from user's extra notification emails.
@@ -1304,7 +1625,7 @@ func (s *UserService) RemoveNotifyEmail(ctx context.Context, userID int64, email
 		return infraerrors.BadRequest("EMAIL_NOT_FOUND", "notification email not found")
 	}
 	user.BalanceNotifyExtraEmails = filtered
-	return s.userRepo.Update(ctx, user)
+	return s.userRepo.Update(ctx, user, UserUpdateFields{BalanceNotifyExtraEmails: true})
 }
 
 // ToggleNotifyEmail toggles the disabled state of a notification email entry.
@@ -1326,7 +1647,7 @@ func (s *UserService) ToggleNotifyEmail(ctx context.Context, userID int64, email
 		return infraerrors.BadRequest("EMAIL_NOT_FOUND", "notification email not found")
 	}
 
-	return s.userRepo.Update(ctx, user)
+	return s.userRepo.Update(ctx, user, UserUpdateFields{BalanceNotifyExtraEmails: true})
 }
 
 // notifyVerifyEmailTemplate is the HTML template for notify email verification.

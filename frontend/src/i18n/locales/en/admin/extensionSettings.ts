@@ -1,0 +1,30 @@
+export default {
+  extensionSettings: {
+    title: 'Extension Settings',
+    description: 'Manage extension feature availability and runtime parameters in one place',
+    withdrawal: {
+      title: 'Manual Withdrawals',
+      description: 'Configure CNY manual withdrawals and the wallet conversion rate.',
+      enabled: 'Enable manual withdrawals',
+      enabledHint: 'When disabled, users cannot submit new withdrawals; existing requests and records are preserved.',
+      exchangeRate: 'Withdrawal USD/CNY rate',
+      exchangeRatePlaceholder: 'For example, 7.15',
+      exchangeRateHint: 'A rate greater than zero is required when withdrawals are enabled; leave it empty when disabled.',
+      invalidExchangeRate: 'Enter a valid withdrawal USD/CNY rate',
+      saved: 'Manual withdrawal settings saved',
+      loadFailed: 'Failed to load manual withdrawal settings',
+      saveFailed: 'Failed to save manual withdrawal settings',
+    },
+    trading: {
+      title: 'Personal Trading Market',
+      description: 'Configure market availability, seller fees, and the payment conversion rate.',
+      enabledHint: 'When disabled, new listings and orders cannot be created; existing trading data is preserved.',
+      sellerFeeHint: 'Charged from seller proceeds after settlement. Must be at least 0 and less than 100.',
+      exchangeRateHint: 'Used for online CNY payments. Leave it empty to disable CNY conversion.',
+      invalidSettings: 'Enter a valid trading fee and exchange rate',
+      saved: 'Trading market settings saved',
+      loadFailed: 'Failed to load trading market settings',
+      saveFailed: 'Failed to save trading market settings',
+    },
+  },
+}

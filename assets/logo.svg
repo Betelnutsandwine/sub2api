@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">童木</title>
+  <desc id="desc">A pair of growing trees representing the Tongmu brand.</desc>
+  <defs>
+    <linearGradient id="tongmu-bg" x1="80" y1="56" x2="438" y2="472" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#145F4A"/>
+      <stop offset=".55" stop-color="#0B4639"/>
+      <stop offset="1" stop-color="#073129"/>
+    </linearGradient>
+    <linearGradient id="tongmu-leaf" x1="126" y1="118" x2="358" y2="324" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A7F3D0"/>
+      <stop offset="1" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#tongmu-bg)"/>
+  <rect x="17" y="17" width="478" height="478" rx="119" fill="none" stroke="#D1FAE5" stroke-opacity=".18" stroke-width="2"/>
+  <circle cx="203" cy="210" r="104" fill="url(#tongmu-leaf)"/>
+  <circle cx="330" cy="188" r="76" fill="#6EE7B7"/>
+  <path d="M256 402V230M256 282L184 213M256 267L326 193M256 348L194 303M256 326L315 286" fill="none" stroke="#F6F7E9" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M177 402H337" fill="none" stroke="#F6F7E9" stroke-width="34" stroke-linecap="round"/>
+</svg>

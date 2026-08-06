@@ -5,8 +5,14 @@
 
 import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
-import { authAPI, isTotp2FARequired, type LoginResponse } from '@/api'
-import type { User, LoginRequest, RegisterRequest, AuthResponse } from '@/types'
+import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import type {
+  User,
+  LoginRequest,
+  RegisterRequest,
+  AuthResponse,
+  ActionCaptchaRequestProof
+} from '@/types'
 
 const AUTH_TOKEN_KEY = 'auth_token'
 const AUTH_USER_KEY = 'auth_user'
@@ -258,6 +264,30 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   /**
+   * Administrator portal login. Regular user credentials must never create a
+   * session in the administrator frontend.
+   */
+  async function loginAdmin(credentials: LoginRequest): Promise<LoginResponse> {
+    try {
+      const response = await authAPI.login(credentials)
+
+      if (isTotp2FARequired(response)) {
+        return response
+      }
+
+      if (response.user.role !== 'admin') {
+        throw new Error('ADMIN_ACCESS_REQUIRED')
+      }
+
+      setAuthFromResponse(response)
+      return response
+    } catch (error) {
+      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      throw error
+    }
+  }
+
+  /**
    * Complete login with 2FA code
    * @param tempToken - Temporary token from initial login
    * @param totpCode - 6-digit TOTP code
@@ -267,6 +297,34 @@ export const useAuthStore = defineStore('auth', () => {
   async function login2FA(tempToken: string, totpCode: string): Promise<User> {
     try {
       const response = await authAPI.login2FA({ temp_token: tempToken, totp_code: totpCode })
+      setAuthFromResponse(response)
+      return user.value!
+    } catch (error) {
+      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      throw error
+    }
+  }
+
+  /** Complete an administrator portal login protected by TOTP. */
+  async function loginAdmin2FA(tempToken: string, totpCode: string): Promise<User> {
+    try {
+      const response = await authAPI.login2FA({ temp_token: tempToken, totp_code: totpCode })
+
+      if (response.user.role !== 'admin') {
+        throw new Error('ADMIN_ACCESS_REQUIRED')
+      }
+
+      setAuthFromResponse(response)
+      return user.value!
+    } catch (error) {
+      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      throw error
+    }
+  }
+
+  async function loginWithPasskey(proof?: ActionCaptchaRequestProof): Promise<User> {
+    try {
+      const response = await passkeyAPI.login(proof)
       setAuthFromResponse(response)
       return user.value!
     } catch (error) {
@@ -397,11 +455,16 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
-    // Call API logout (revokes refresh token on server)
-    await authAPI.logout()
-
-    // Clear state
-    clearAuth()
+    try {
+      // Call API logout (revokes refresh token on server)
+      await authAPI.logout()
+    } catch (err) {
+      // 服务端吊销失败（网络/5xx/超时）不应阻止本地登出，否则用户点了退出仍处于登录态。
+      console.warn('Logout API call failed, clearing local session anyway', err)
+    } finally {
+      // Always clear local state (tokens, user data, refresh timers)
+      clearAuth()
+    }
   }
 
   /**
@@ -481,7 +544,10 @@ export const useAuthStore = defineStore('auth', () => {
 
     // Actions
     login,
+    loginAdmin,
+    loginWithPasskey,
     login2FA,
+    loginAdmin2FA,
     register,
     setToken,
     logout,

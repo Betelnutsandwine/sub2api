@@ -11,6 +11,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
+	"github.com/Wei-Shaw/sub2api/internal/extension"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -43,7 +44,7 @@ func (s *AuthService) SendPendingOAuthVerifyCode(ctx context.Context, email stri
 		return nil, ErrServiceUnavailable
 	}
 
-	siteName := "Sub2API"
+	siteName := defaultSiteName
 	if s.settingService != nil {
 		siteName = s.settingService.GetSiteName(ctx)
 	}
@@ -132,7 +133,8 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 		return nil, nil, err
 	}
 
-	existsEmail, err := s.userRepo.ExistsByEmail(ctx, email)
+	// 含 +别名 / Gmail 点号 / FQDN 根点变体归一化：该路径同样发放注册赠额，不能被单个收件箱刷号。
+	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {
 		slog.Error("oauth email register: ExistsByEmail failed", "email", email, "error", err.Error())
 		return nil, nil, ErrServiceUnavailable
@@ -159,7 +161,7 @@ func (s *AuthService) RegisterOAuthEmailAccount(
 		SignupSource: signupSource,
 	}
 
-	if err := s.userRepo.Create(ctx, user); err != nil {
+	if err := s.userRepo.CreateWithEmailAliasGuard(ctx, user); err != nil {
 		if errors.Is(err, ErrEmailExists) {
 			return nil, nil, ErrEmailExists
 		}
@@ -211,7 +213,8 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 		return nil, nil, err
 	}
 
-	existsEmail, err := s.userRepo.ExistsByEmail(ctx, email)
+	// 与本地注册同口径：同一收件箱的别名变体不能各自建号（该路径也发放注册赠额）。
+	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {
 		return nil, nil, ErrServiceUnavailable
 	}
@@ -241,7 +244,7 @@ func (s *AuthService) RegisterVerifiedOAuthEmailAccount(
 		SignupSource: signupSource,
 	}
 
-	if err := s.userRepo.Create(ctx, user); err != nil {
+	if err := s.userRepo.CreateWithEmailAliasGuard(ctx, user); err != nil {
 		if errors.Is(err, ErrEmailExists) {
 			return nil, nil, ErrEmailExists
 		}
@@ -476,11 +479,53 @@ func (s *AuthService) ValidatePasswordCredentials(ctx context.Context, email, pa
 
 // RecordSuccessfulLogin updates last-login activity after a non-standard login
 // flow finishes with a real session.
-func (s *AuthService) RecordSuccessfulLogin(ctx context.Context, userID int64) {
+func (s *AuthService) RecordSuccessfulLogin(ctx context.Context, userID int64, records ...UserLoginRecordInput) {
 	if s != nil && s.userRepo != nil && userID > 0 {
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err == nil && user != nil && !isReservedEmail(user.Email) {
 			s.backfillEmailIdentityOnSuccessfulLogin(ctx, user)
+		}
+	}
+	if s != nil && s.userRepo != nil && userID > 0 {
+		input := UserLoginRecordInput{UserID: userID, LoginAt: time.Now().UTC(), Status: "success"}
+		if len(records) > 0 {
+			input = records[0]
+			input.UserID = userID
+			if input.LoginAt.IsZero() {
+				input.LoginAt = time.Now().UTC()
+			}
+			if strings.TrimSpace(input.Status) == "" {
+				input.Status = "success"
+			}
+		}
+
+		recorded := false
+		if s.extensions != nil {
+			err := s.extensions.ObserveLogin(ctx, extension.LoginEvent{
+				UserID: userID, IP: input.IPAddress, UserAgent: input.UserAgent, LoginAt: input.LoginAt,
+				Metadata: map[string]string{"device": input.Device, "region": input.Region, "status": input.Status},
+			})
+			if err != nil {
+				slog.Warn("extension record successful login failed", "user_id", userID, "error", err)
+			} else {
+				recorded = true
+			}
+		}
+		if !recorded {
+			if repo, ok := s.userRepo.(userLoginRecordRepository); ok {
+				if err := repo.RecordUserLogin(ctx, input); err != nil {
+					slog.Warn("record successful login failed", "user_id", userID, "error", err)
+				} else {
+					recorded = true
+				}
+			}
+		}
+		if recorded && s.emailService != nil && s.emailService.notificationEmailService != nil {
+			go func(login UserLoginRecordInput) {
+				notifyCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				sendLoginSecurityNotification(notifyCtx, s.userRepo, s.emailService.notificationEmailService, login)
+			}(input)
 		}
 	}
 	s.touchUserLogin(ctx, userID)

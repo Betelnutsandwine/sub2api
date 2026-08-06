@@ -1,0 +1,145 @@
+.organizationPage { min-width: 0; max-width: 100%; overflow-x: hidden; display: grid; gap: var(--page-gap); }
+.organizationPanel { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
+.organizationPanelHead { min-height: 66px; padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--line); }
+.organizationPanelHead h2 { margin: 0; font-size: 18px; }
+.organizationPanelHead p { margin: 3px 0 0; color: #647b9d; }
+.organizationPanelTitle { min-width: 0; display: flex; align-items: center; gap: 14px; }
+.organizationPanelTitle h2 { flex: none; }
+.organizationApiEndpoint { width: fit-content; max-width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px; display: flex; align-items: center; gap: 8px; color: #607492; border: 1px solid #d7e5f4; border-radius: 7px; background: #f8fbff; font-size: 12px; }
+.organizationApiEndpointLabel { flex: none; color: #3a5273; font-weight: 700; }
+.organizationApiEndpointDefault { flex: none; padding: 1px 5px; color: #0b8f87; border-radius: 4px; background: #e8f9f6; font-size: 10px; font-weight: 700; }
+.organizationApiEndpointDivider { width: 1px; height: 14px; flex: none; background: #d7e3f0; }
+.organizationApiEndpointCopy { min-width: 0; padding: 0; display: inline-flex; align-items: center; gap: 7px; color: #607492; border: 0; background: transparent; cursor: pointer; }
+.organizationApiEndpointCopy code { min-width: 0; overflow: hidden; color: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.organizationApiEndpointCopy:hover, .organizationApiEndpointCopy:focus-visible { color: #0968ff; }
+.organizationApiEndpointCopy:focus-visible { outline: 2px solid rgba(9,104,255,.25); outline-offset: 3px; border-radius: 3px; }
+.organizationApiEndpointCopy.copied { color: #0b9c93; }
+.organizationToolbar { padding: 14px 20px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--line); background: rgba(247,251,255,.55); }
+.organizationToolbar .searchField { flex: 1 1 260px; min-width: 220px; height: var(--control-height); padding: 0 12px; display: flex; align-items: center; gap: 8px; border: 1px solid #cfdef2; border-radius: 6px; background: white; }
+.organizationToolbar .searchField input { width: 100%; border: 0; outline: 0; color: inherit; background: transparent; }
+.organizationToolbar select { width: auto; min-width: 145px; }
+.organizationToolbar > .input { width: auto; min-width: 165px; flex: 1 1 165px; }
+.organizationTable { min-width: 820px; }
+.organizationTable td { vertical-align: middle; }
+.organizationTable .primaryCell { display: grid; gap: 2px; }
+.organizationTable .primaryCell small { color: #7186a6; }
+.organizationRowActions { display: flex; align-items: center; gap: 5px; }
+.organizationRowActions button, .organizationRowActions a { width: 34px; height: 34px; display: inline-grid; place-items: center; border: 1px solid transparent; border-radius: 7px; color: #42658f; background: transparent; }
+.organizationRowActions button:hover, .organizationRowActions a:hover { color: var(--blue); border-color: #bdd5f5; background: #edf6ff; }
+.organizationRowActions .danger { color: var(--red); }
+.organizationRowActions .ccsAction { color: #0968ff; }
+.organizationPagination { min-height: 62px; padding: 10px 20px; display: flex; align-items: center; justify-content: flex-end; gap: 18px; border-top: 1px solid var(--line); color: #647b9d; }
+.organizationPagination select { width: auto; }
+.paginationButtons { display: flex; align-items: center; gap: 8px; }
+.paginationButtons b { min-width: 94px; text-align: center; color: inherit; font-weight: 600; }
+.organizationPagination .iconButton:disabled { opacity: .4; cursor: not-allowed; }
+.organizationStats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.organizationError { padding: 12px 15px; border: 1px solid #f4caca; border-radius: 8px; color: #b33; background: #fff0f0; }
+.organizationDialogForm { display: grid; gap: 16px; }
+.organizationDialogForm label { display: grid; gap: 7px; color: #526b90; }
+.organizationDialogForm input, .organizationDialogForm select { width: 100%; }
+.organizationDialogActions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
+.organizationQuotaSummary { padding: 12px; display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(247,251,255,.55); }
+.organizationQuotaSummary span { color: #647b9d; }
+.organizationQuotaSummary strong { margin-right: auto; }
+.organizationEmptyAction { display: flex; justify-content: center; margin-top: 12px; }
+.organizationInvitationPanel { border-color: #bad6fb; }
+.organizationInvitationCount { padding: 5px 10px; border-radius: 999px; color: #075bc7; background: #e9f3ff; font-size: 13px; font-weight: 700; }
+.organizationInvitationList { display: grid; gap: 0; }
+.organizationInvitationCard { min-height: 96px; padding: 16px 20px; display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); }
+.organizationInvitationCard:last-child { border-bottom: 0; }
+.organizationInvitationIcon { width: 44px; height: 44px; flex: none; border-radius: 10px; display: grid; place-items: center; color: var(--blue); background: #eaf3ff; }
+.organizationInvitationContent { min-width: 0; display: grid; gap: 4px; }
+.organizationInvitationContent strong { color: #173866; font-size: 16px; }
+.organizationInvitationContent p { margin: 0; color: #526b90; }
+.organizationInvitationContent small { color: #7b8da8; }
+.organizationInvitationActions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.organizationDeclineButton { color: #c62828; }
+.organizationInvitationPage { min-height: calc(100vh - 150px); display: grid; place-items: center; }
+.organizationInvitationDetail { width: min(680px, 100%); }
+.organizationInvitationHero { padding: 30px 24px 22px; display: grid; justify-items: center; gap: 8px; text-align: center; }
+.organizationInvitationHeroIcon { width: 62px; height: 62px; margin-bottom: 4px; border-radius: 16px; display: grid; place-items: center; color: var(--blue); background: #eaf3ff; }
+.organizationInvitationHero h2 { margin: 0; color: #173866; font-size: 24px; }
+.organizationInvitationHero p { margin: 0; color: #647b9d; }
+.organizationInvitationMeta { margin: 0; padding: 0 24px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.organizationInvitationMeta > div { padding: 14px 0; display: grid; gap: 5px; border-top: 1px solid var(--line); }
+.organizationInvitationMeta > div:nth-child(odd) { padding-right: 20px; }
+.organizationInvitationMeta dt { color: #7b8da8; font-size: 13px; }
+.organizationInvitationMeta dd { margin: 0; color: #294670; font-weight: 600; overflow-wrap: anywhere; }
+.organizationInvitationDecision { padding: 20px 24px 24px; border-top: 1px solid var(--line); text-align: center; }
+.organizationInvitationDecision > p { margin: 0 0 18px; color: #647b9d; }
+.organizationInvitationDecision > div { display: flex; justify-content: center; gap: 10px; }
+.organizationInvitationDecision button { min-width: 130px; }
+.organizationInvitationProcessed { padding: 20px 24px 28px; border-top: 1px solid var(--line); display: grid; justify-items: center; gap: 14px; text-align: center; }
+.organizationInvitationProcessed .primary { min-width: 150px; justify-content: center; }
+.organizationQuickLinks { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; padding: 0 20px 20px; }
+.organizationQuickLinks a { padding: 16px; border: 1px solid var(--line); border-radius: 9px; color: #315780; background: rgba(247,251,255,.62); }
+.organizationQuickLinks a:hover { color: var(--blue); border-color: #9fc4fb; }
+.organizationFiltersGrid { display: grid; grid-template-columns: repeat(4, minmax(150px,1fr)); gap: 12px; }
+.organizationFiltersGrid label { display: grid; gap: 6px; color: #647b9d; }
+.organizationFiltersGrid input, .organizationFiltersGrid select { width: 100%; }
+.organizationDangerZone { border-color: #f1caca; }
+.organizationDangerZone .organizationPanelHead { background: #fff7f7; }
+.organizationSecret { padding: 12px; border-radius: 7px; overflow: auto; color: #92d6ff; background: #101b2a; }
+.organizationSecretResult { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.organizationSecretResult > strong { color: #173866; font-size: 18px; }
+.organizationSecretResult .organizationSecret { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+.organizationSecretResult .organizationSecret code { min-width: 0; overflow-wrap: anywhere; }
+.organizationCcsChoices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.organizationCcsChoices.single { grid-template-columns: 1fr; }
+.organizationCcsChoices button { display: grid; gap: 6px; padding: 22px 14px; border: 1px solid #d4e2f5; border-radius: 12px; color: #244a76; background: #f8fbff; }
+.organizationCcsChoices button:hover { border-color: #6ca7f7; background: #eef6ff; }
+.organizationCcsChoices span { color: #7a8da8; font-size: 12px; }
+
+:root[data-theme="dark"] .organizationSecretResult > strong { color: #dce8f8; }
+
+:root[data-theme="dark"] .organizationToolbar,
+:root[data-theme="dark"] .organizationDangerZone .organizationPanelHead { background: rgba(20,38,61,.72); }
+:root[data-theme="dark"] .organizationToolbar .searchField { border-color: #355174; background: #12243a; }
+:root[data-theme="dark"] .organizationApiEndpoint { color: #9db0ca; border-color: #304763; background: #0d1c30; }
+:root[data-theme="dark"] .organizationApiEndpointLabel { color: #cfe0f4; }
+:root[data-theme="dark"] .organizationApiEndpointDefault { color: #55d4c6; background: rgba(20,137,126,.18); }
+:root[data-theme="dark"] .organizationApiEndpointDivider { background: #304763; }
+:root[data-theme="dark"] .organizationRowActions button:hover,
+:root[data-theme="dark"] .organizationRowActions a:hover { background: #172f4c; }
+:root[data-theme="dark"] .organizationQuickLinks a { color: #b8cbe3; background: rgba(20,38,61,.7); }
+:root[data-theme="dark"] .organizationQuotaSummary { background: rgba(20,38,61,.72); }
+:root[data-theme="dark"] .organizationCcsChoices button { color: #cfe0f4; border-color: #355174; background: #12243a; }
+:root[data-theme="dark"] .organizationCcsChoices button:hover { border-color: #6ca7f7; background: #172f4c; }
+:root[data-theme="dark"] .organizationInvitationPanel { border-color: #365c8c; }
+:root[data-theme="dark"] .organizationInvitationCount { color: #9bc5ff; background: #183a62; }
+:root[data-theme="dark"] .organizationInvitationIcon { color: #80b5ff; background: #193553; }
+:root[data-theme="dark"] .organizationInvitationContent strong { color: #dce8f8; }
+:root[data-theme="dark"] .organizationInvitationHeroIcon { color: #80b5ff; background: #193553; }
+:root[data-theme="dark"] .organizationInvitationHero h2,
+:root[data-theme="dark"] .organizationInvitationMeta dd { color: #dce8f8; }
+
+@media (max-width: 960px) {
+  .organizationStats { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .organizationFiltersGrid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (max-width: 640px) {
+  .organizationPage, .organizationPanel { min-width: 0; max-width: 100%; }
+  .organizationPage button, .organizationPage a.primary, .organizationPage a.secondary { min-height: 44px; }
+  .organizationPanelHead { align-items: flex-start; flex-direction: column; }
+  .organizationPanelHead > button, .organizationPanelHead > a { width: 100%; justify-content: center; }
+  .organizationPanelTitle { width: 100%; }
+  .organizationApiEndpoint { width: 100%; }
+  .organizationApiEndpointCopy { flex: 1; overflow: hidden; }
+  .organizationToolbar { align-items: stretch; flex-direction: column; }
+  .organizationToolbar .searchField, .organizationToolbar select { width: 100%; min-width: 0; flex-basis: auto; }
+  .organizationPagination { align-items: stretch; flex-direction: column; }
+  .organizationPagination > * { width: 100%; justify-content: center; text-align: center; }
+  .organizationStats, .organizationQuickLinks, .organizationFiltersGrid { grid-template-columns: 1fr; }
+  .organizationQuotaSummary { align-items: stretch; flex-direction: column; }
+  .organizationQuotaSummary strong { margin-right: 0; }
+  .organizationInvitationCard { align-items: flex-start; flex-wrap: wrap; }
+  .organizationInvitationContent { flex: 1; }
+  .organizationInvitationActions { width: calc(100% - 58px); margin-left: 58px; }
+  .organizationInvitationActions button { flex: 1; }
+  .organizationInvitationMeta { grid-template-columns: 1fr; }
+  .organizationInvitationMeta > div:nth-child(odd) { padding-right: 0; }
+  .organizationInvitationDecision > div { flex-direction: column-reverse; }
+  .organizationInvitationDecision button { width: 100%; }
+  .organizationCcsChoices { grid-template-columns: 1fr; }
+}

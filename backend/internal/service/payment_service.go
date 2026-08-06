@@ -14,6 +14,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
+	"github.com/Wei-Shaw/sub2api/internal/extension"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 )
@@ -30,6 +31,7 @@ const (
 	OrderStatusFailed            = payment.OrderStatusFailed
 	OrderStatusRefundRequested   = payment.OrderStatusRefundRequested
 	OrderStatusRefunding         = payment.OrderStatusRefunding
+	OrderStatusRefundPending     = payment.OrderStatusRefundPending
 	OrderStatusPartiallyRefunded = payment.OrderStatusPartiallyRefunded
 	OrderStatusRefunded          = payment.OrderStatusRefunded
 	OrderStatusRefundFailed      = payment.OrderStatusRefundFailed
@@ -71,7 +73,10 @@ func generateRandomString(n int) string {
 
 type CreateOrderRequest struct {
 	UserID          int64
+	OrganizationID  *int64
+	Subject         extension.SubjectRef
 	Amount          float64
+	GatewayAmount   float64
 	PaymentType     string
 	OpenID          string
 	ClientIP        string
@@ -82,32 +87,35 @@ type CreateOrderRequest struct {
 	ReturnURL       string
 	PaymentSource   string
 	OrderType       string
+	ExtensionOrder  bool
+	ProductName     string
 	PlanID          int64
 	Locale          string
 }
 
 type CreateOrderResponse struct {
-	OrderID      int64                           `json:"order_id"`
-	Amount       float64                         `json:"amount"`
-	PayAmount    float64                         `json:"pay_amount"`
-	FeeRate      float64                         `json:"fee_rate"`
-	Status       string                          `json:"status"`
-	ResultType   payment.CreatePaymentResultType `json:"result_type,omitempty"`
-	PaymentType  string                          `json:"payment_type"`
-	OutTradeNo   string                          `json:"out_trade_no,omitempty"`
-	PayURL       string                          `json:"pay_url,omitempty"`
-	QRCode       string                          `json:"qr_code,omitempty"`
-	ClientSecret string                          `json:"client_secret,omitempty"`
-	IntentID     string                          `json:"intent_id,omitempty"`
-	Currency     string                          `json:"currency,omitempty"`
-	CountryCode  string                          `json:"country_code,omitempty"`
-	PaymentEnv   string                          `json:"payment_env,omitempty"`
-	OAuth        *payment.WechatOAuthInfo        `json:"oauth,omitempty"`
-	JSAPI        *payment.WechatJSAPIPayload     `json:"jsapi,omitempty"`
-	JSAPIPayload *payment.WechatJSAPIPayload     `json:"jsapi_payload,omitempty"`
-	ExpiresAt    time.Time                       `json:"expires_at"`
-	PaymentMode  string                          `json:"payment_mode,omitempty"`
-	ResumeToken  string                          `json:"resume_token,omitempty"`
+	OrderID                       int64                           `json:"order_id"`
+	Amount                        float64                         `json:"amount"`
+	PayAmount                     float64                         `json:"pay_amount"`
+	FeeRate                       float64                         `json:"fee_rate"`
+	Status                        string                          `json:"status"`
+	ResultType                    payment.CreatePaymentResultType `json:"result_type,omitempty"`
+	PaymentType                   string                          `json:"payment_type"`
+	OutTradeNo                    string                          `json:"out_trade_no,omitempty"`
+	PayURL                        string                          `json:"pay_url,omitempty"`
+	QRCode                        string                          `json:"qr_code,omitempty"`
+	ClientSecret                  string                          `json:"client_secret,omitempty"`
+	IntentID                      string                          `json:"intent_id,omitempty"`
+	Currency                      string                          `json:"currency,omitempty"`
+	CountryCode                   string                          `json:"country_code,omitempty"`
+	PaymentEnv                    string                          `json:"payment_env,omitempty"`
+	OAuth                         *payment.WechatOAuthInfo        `json:"oauth,omitempty"`
+	JSAPI                         *payment.WechatJSAPIPayload     `json:"jsapi,omitempty"`
+	JSAPIPayload                  *payment.WechatJSAPIPayload     `json:"jsapi_payload,omitempty"`
+	ExpiresAt                     time.Time                       `json:"expires_at"`
+	PaymentMode                   string                          `json:"payment_mode,omitempty"`
+	ResumeToken                   string                          `json:"resume_token,omitempty"`
+	AlipayMobilePrecreateDeepLink bool                            `json:"alipay_mobile_precreate_deep_link,omitempty"`
 }
 
 type OrderListParams struct {
@@ -142,28 +150,32 @@ type RefundResult struct {
 }
 
 type DashboardStats struct {
-	TodayAmount   float64 `json:"today_amount"`
-	TotalAmount   float64 `json:"total_amount"`
-	TodayCount    int     `json:"today_count"`
-	TotalCount    int     `json:"total_count"`
-	AvgAmount     float64 `json:"avg_amount"`
-	PendingOrders int     `json:"pending_orders"`
+	TodayAmount   CurrencyAmounts `json:"today_amount"`
+	TotalAmount   CurrencyAmounts `json:"total_amount"`
+	TodayCount    int             `json:"today_count"`
+	TotalCount    int             `json:"total_count"`
+	AvgAmount     CurrencyAmounts `json:"avg_amount"`
+	PendingOrders int             `json:"pending_orders"`
 
 	DailySeries    []DailyStats        `json:"daily_series"`
 	PaymentMethods []PaymentMethodStat `json:"payment_methods"`
-	TopUsers       []TopUserStat       `json:"top_users"`
+	TopUsers       TopUsersByCurrency  `json:"top_users"`
 }
 
+// CurrencyAmounts holds payment amounts keyed by their ISO 4217 currency.
+// Amounts in different currencies must never be added together.
+type CurrencyAmounts map[string]float64
+
 type DailyStats struct {
-	Date   string  `json:"date"`
-	Amount float64 `json:"amount"`
-	Count  int     `json:"count"`
+	Date   string          `json:"date"`
+	Amount CurrencyAmounts `json:"amount"`
+	Count  int             `json:"count"`
 }
 
 type PaymentMethodStat struct {
-	Type   string  `json:"type"`
-	Amount float64 `json:"amount"`
-	Count  int     `json:"count"`
+	Type   string          `json:"type"`
+	Amount CurrencyAmounts `json:"amount"`
+	Count  int             `json:"count"`
 }
 
 type TopUserStat struct {
@@ -171,6 +183,10 @@ type TopUserStat struct {
 	Email  string  `json:"email"`
 	Amount float64 `json:"amount"`
 }
+
+// TopUsersByCurrency contains an independent ranked user list for each
+// currency. A single cross-currency leaderboard would be misleading.
+type TopUsersByCurrency map[string][]TopUserStat
 
 // --- Service ---
 
@@ -188,6 +204,86 @@ type PaymentService struct {
 	resumeService            *PaymentResumeService
 	affiliateService         *AffiliateService
 	notificationEmailService *NotificationEmailService
+	organizationCache        organizationAuthCacheInvalidator
+	extensions               *extension.Registry
+	paymentSubjects          sync.Map // order id -> extension.SubjectRef
+}
+
+func NewPaymentSubject(userID int64, organizationID *int64) extension.SubjectRef {
+	if organizationID != nil {
+		return extension.SubjectRef{Namespace: "organization", ID: *organizationID}
+	}
+	return extension.SubjectRef{Namespace: "personal", ID: userID}
+}
+
+func (s *PaymentService) SetExtensionRegistry(registry *extension.Registry) {
+	if s != nil {
+		s.extensions = registry
+	}
+}
+
+func normalizeCreateOrderSubject(request *CreateOrderRequest) {
+	if request == nil {
+		return
+	}
+	if request.Subject.Namespace == "" {
+		request.Subject = NewPaymentSubject(request.UserID, request.OrganizationID)
+	}
+	if request.ExtensionOrder && request.Subject.Namespace != "" && request.Subject.Namespace != "personal" && request.Subject.Namespace != "organization" {
+		request.OrganizationID = nil
+		return
+	}
+	if request.Subject.Namespace == "organization" {
+		organizationID := request.Subject.ID
+		request.OrganizationID = &organizationID
+	} else {
+		request.Subject = extension.SubjectRef{Namespace: "personal", ID: request.UserID}
+		request.OrganizationID = nil
+	}
+}
+
+func (s *PaymentService) hydratePaymentSubject(ctx context.Context, order *dbent.PaymentOrder) error {
+	if s == nil || order == nil {
+		return nil
+	}
+	if s.extensions == nil {
+		s.paymentSubjects.Store(order.ID, extension.SubjectRef{Namespace: "personal", ID: order.UserID})
+		return nil
+	}
+	subject, handled, err := s.extensions.ResolvePaymentSubject(ctx, extension.PaymentSubjectRequest{
+		PaymentOrderID: order.ID, UserID: order.UserID,
+	})
+	if err != nil {
+		return err
+	}
+	if !handled {
+		subject = extension.SubjectRef{Namespace: "personal", ID: order.UserID}
+	}
+	s.paymentSubjects.Store(order.ID, subject)
+	return nil
+}
+
+func (s *PaymentService) paymentSubjectForOrder(order *dbent.PaymentOrder) extension.SubjectRef {
+	if order == nil {
+		return extension.SubjectRef{}
+	}
+	if s != nil {
+		if value, ok := s.paymentSubjects.Load(order.ID); ok {
+			if subject, valid := value.(extension.SubjectRef); valid {
+				return subject
+			}
+		}
+	}
+	return extension.SubjectRef{Namespace: "personal", ID: order.UserID}
+}
+
+func (s *PaymentService) organizationIDForOrder(order *dbent.PaymentOrder) *int64 {
+	subject := s.paymentSubjectForOrder(order)
+	if subject.Namespace != "organization" || subject.ID <= 0 {
+		return nil
+	}
+	organizationID := subject.ID
+	return &organizationID
 }
 
 func NewPaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService) *PaymentService {
@@ -198,6 +294,17 @@ func NewPaymentService(entClient *dbent.Client, registry *payment.Registry, load
 
 func (s *PaymentService) SetNotificationEmailService(notificationEmailService *NotificationEmailService) {
 	s.notificationEmailService = notificationEmailService
+}
+
+func (s *PaymentService) SetOrganizationCacheInvalidator(invalidator organizationAuthCacheInvalidator) {
+	s.organizationCache = invalidator
+}
+
+func (s *PaymentService) invalidateOrganizationCache(ctx context.Context, organizationID *int64) {
+	if s == nil || s.organizationCache == nil || organizationID == nil {
+		return
+	}
+	s.organizationCache.InvalidateAuthCacheByOrganizationID(ctx, *organizationID)
 }
 
 // --- Provider Registry ---
@@ -252,7 +359,7 @@ func (s *PaymentService) loadProviders(ctx context.Context) {
 
 func psIsRefundStatus(s string) bool {
 	switch s {
-	case OrderStatusRefundRequested, OrderStatusRefunding, OrderStatusPartiallyRefunded, OrderStatusRefunded, OrderStatusRefundFailed:
+	case OrderStatusRefundRequested, OrderStatusRefunding, OrderStatusRefundPending, OrderStatusPartiallyRefunded, OrderStatusRefunded, OrderStatusRefundFailed:
 		return true
 	}
 	return false
@@ -337,15 +444,17 @@ func psSliceContains(sl []string, s string) bool {
 
 // Subscription validity period unit constants.
 const (
-	validityUnitWeek  = "week"
-	validityUnitMonth = "month"
+	validityUnitWeek   = "week"
+	validityUnitWeeks  = "weeks"
+	validityUnitMonth  = "month"
+	validityUnitMonths = "months"
 )
 
 func psComputeValidityDays(days int, unit string) int {
 	switch unit {
-	case validityUnitWeek:
+	case validityUnitWeek, validityUnitWeeks:
 		return days * 7
-	case validityUnitMonth:
+	case validityUnitMonth, validityUnitMonths:
 		return days * 30
 	default:
 		return days

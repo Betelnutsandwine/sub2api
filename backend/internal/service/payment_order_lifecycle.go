@@ -11,9 +11,10 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/internal/extension"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
-	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 )
 
 // --- Cancel & Expire ---
@@ -137,8 +138,29 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 			auditAction = "ORDER_EXPIRED"
 		}
 		s.writeAuditLog(ctx, o.ID, auditAction, op, map[string]any{"detail": ad})
+		s.notifyExtensionOrderTerminal(ctx, o, fs)
 	}
 	return checkPaidResultCancelled, nil
+}
+
+func (s *PaymentService) notifyExtensionOrderTerminal(ctx context.Context, order *dbent.PaymentOrder, status string) {
+	if s == nil || s.extensions == nil || order == nil || order.OrderType == payment.OrderTypeBalance || order.OrderType == payment.OrderTypeSubscription {
+		return
+	}
+	if err := s.hydratePaymentSubject(ctx, order); err != nil {
+		slog.Error("resolve extension payment subject for terminal notification failed", "orderID", order.ID, "error", err)
+		return
+	}
+	recoverableUntil := time.Now().Add(paymentGraceMinutes * time.Minute)
+	result, err := s.extensions.HandlePaymentSubject(ctx, extension.PaymentSubjectCommand{
+		Operation: extension.PaymentSubjectOrderTerminal,
+		Subject:   s.paymentSubjectForOrder(order), UserID: order.UserID, OrderID: order.ID,
+		OrderType: order.OrderType, PaymentType: order.PaymentType,
+		TerminalStatus: status, RecoverableUntil: &recoverableUntil,
+	})
+	if err != nil || !result.Handled {
+		slog.Error("notify extension payment order terminal state failed", "orderID", order.ID, "status", status, "handled", result.Handled, "error", err)
+	}
 }
 
 func (s *PaymentService) checkPaid(ctx context.Context, o *dbent.PaymentOrder) string {
@@ -158,7 +180,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 	if queryRef == "" {
 		return ""
 	}
+	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := prov.QueryOrder(ctx, queryRef)
+	finishProviderCall()
 	if err != nil {
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
 		return ""
@@ -200,7 +224,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		return ""
 	}
 	if cp, ok := prov.(payment.CancelableProvider); ok {
+		finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 		_ = cp.CancelPayment(ctx, queryRef)
+		finishProviderCall()
 	}
 	return ""
 }
@@ -209,7 +235,9 @@ func requeryPaidOrderOnce(ctx context.Context, prov payment.Provider, queryRef s
 	if prov == nil || strings.TrimSpace(queryRef) == "" {
 		return nil, false
 	}
+	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := prov.QueryOrder(ctx, queryRef)
+	finishProviderCall()
 	if err != nil {
 		slog.Warn("query upstream retry failed", "queryRef", queryRef, "error", err)
 		return nil, false
@@ -454,7 +482,7 @@ func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *d
 	}
 
 	instID := strconv.FormatInt(int64(inst.ID), 10)
-	prov, err := provider.CreateProvider(inst.ProviderKey, instID, cfg)
+	prov, err := createPaymentProviderFromInstance(inst.ProviderKey, instID, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("create provider from instance: %w", err)
 	}

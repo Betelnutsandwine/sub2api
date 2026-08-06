@@ -1,5 +1,5 @@
 # =============================================================================
-# Docker Ignore File for Sub2API
+# Docker Ignore File for TokenHub
 # =============================================================================
 
 # Git
@@ -11,6 +11,11 @@
 *.md
 !deploy/DOCKER.md
 docs/
+# admin-compliance gate (LegalDocumentView.vue) build-time imports
+# docs/legal/*.md?raw into the frontend bundle; keep that subtree in the
+# Docker build context even though docs/ is otherwise excluded.
+!docs/legal/
+!docs/legal/*.md
 
 # IDE
 .idea/
@@ -25,6 +30,13 @@ Thumbs.db
 # Build artifacts
 dist/
 build/
+backend/bin/
+*.tsbuildinfo
+frontend/.vite/
+frontend/.vue-global-types/
+frontend/vite.config.js
+frontend/vite.config.d.ts
+.pnpm-store/
 
 # Node modules (will be installed in container)
 frontend/node_modules/
@@ -59,8 +71,8 @@ temp/
 
 # Deploy files (not needed in image)
 deploy/install.sh
-deploy/sub2api.service
-deploy/sub2api-sudoers
+deploy/tokenhub.service
+deploy/tokenhub-sudoers
 deploy/data/
 deploy/postgres_data/
 deploy/redis_data/

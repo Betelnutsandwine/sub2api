@@ -12,14 +12,21 @@ import (
 const maxRedactDepth = 32
 
 var defaultSensitiveKeys = map[string]struct{}{
-	"authorization_code": {},
-	"code":               {},
-	"code_verifier":      {},
-	"access_token":       {},
-	"refresh_token":      {},
-	"id_token":           {},
-	"client_secret":      {},
-	"password":           {},
+	"authorization_code":       {},
+	"code":                     {},
+	"code_verifier":            {},
+	"access_token":             {},
+	"refresh_token":            {},
+	"id_token":                 {},
+	"client_secret":            {},
+	"password":                 {},
+	"payment_password":         {},
+	"old_payment_password":     {},
+	"new_payment_password":     {},
+	"confirm_payment_password": {},
+	"email_code":               {},
+	"account_value":            {},
+	"recipient_name":           {},
 }
 
 var defaultSensitiveKeyList = []string{
@@ -31,6 +38,13 @@ var defaultSensitiveKeyList = []string{
 	"id_token",
 	"client_secret",
 	"password",
+	"payment_password",
+	"old_payment_password",
+	"new_payment_password",
+	"confirm_payment_password",
+	"email_code",
+	"account_value",
+	"recipient_name",
 }
 
 type textRedactPatterns struct {

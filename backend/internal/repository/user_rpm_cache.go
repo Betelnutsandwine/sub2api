@@ -18,14 +18,24 @@ import (
 //   - TTL：120s，覆盖当前分钟窗口 + 少量冗余。
 //   - 返回值语义：超限判断由调用方（billing_cache_service.checkRPM）与 RPMLimit 比较完成。
 const (
-	userGroupRPMKeyPrefix = "rpm:ug:"
-	userRPMKeyPrefix      = "rpm:u:"
+	userGroupRPMKeyPrefix          = "rpm:ug:"
+	userRPMKeyPrefix               = "rpm:u:"
+	organizationMemberRPMKeyPrefix = "rpm:o:"
 
 	userRPMKeyTTL = 120 * time.Second
 )
 
 type userRPMCacheImpl struct {
 	rdb *redis.Client
+}
+
+func (c *userRPMCacheImpl) IncrementOrganizationMemberRPM(ctx context.Context, organizationID, userID int64) (int, error) {
+	minute, err := c.minuteTS(ctx)
+	if err != nil {
+		return 0, err
+	}
+	key := fmt.Sprintf("%s%d:%d:%d", organizationMemberRPMKeyPrefix, organizationID, userID, minute)
+	return c.atomicIncr(ctx, key)
 }
 
 // NewUserRPMCache 创建用户/分组级 RPM 计数器。

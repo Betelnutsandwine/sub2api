@@ -1,7 +1,7 @@
 <template>
-  <div class="min-h-screen bg-gray-50 dark:bg-dark-950">
+  <div class="min-h-screen bg-[#f4f7f7] dark:bg-dark-950">
     <!-- Background Decoration -->
-    <div class="pointer-events-none fixed inset-0 bg-mesh-gradient"></div>
+    <div class="pointer-events-none fixed inset-0 bg-mesh-gradient bg-[length:48px_48px,48px_48px,auto] opacity-80 dark:opacity-100"></div>
 
     <!-- Sidebar -->
     <AppSidebar />

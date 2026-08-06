@@ -12,7 +12,7 @@ docs/claude-relay-service/
 *.dylib
 backend/bin/
 backend/server
-backend/sub2api
+backend/tokenhub
 backend/main
 
 # Go 测试二进制
@@ -116,21 +116,32 @@ backend/.installed
 # 其他
 # ===================
 tests
+!deploy/tests/
+!deploy/tests/**
 CLAUDE.md
 .claude
 scripts
+!backend/scripts/
+!backend/scripts/resolve-version.sh
+!skills/tokenhub-admin/scripts/
+!skills/tokenhub-admin/scripts/tokenhub-admin.js
 .code-review-state
 #openspec/
 code-reviews/
 AGENTS.md
+# 前端目录开发约束需要纳入版本管理
+!frontend/AGENTS.md
+!frontend-user/AGENTS.md
 backend/cmd/server/server
 deploy/docker-compose.override.yml
 .gocache/
 vite.config.js
 docs/*
 !docs/PAYMENT.md
-!docs/PAYMENT_CN.md
+!docs/PAYMENT.md
 !docs/ADMIN_PAYMENT_INTEGRATION_API.md
+!docs/ASYNC_IMAGE_TASKS.md
+!docs/RELEASE_NOTES.md
 !docs/legal/
 !docs/legal/*.md
 .serena/

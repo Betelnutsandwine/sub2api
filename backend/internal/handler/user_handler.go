@@ -77,10 +77,19 @@ type ChangePasswordRequest struct {
 
 // UpdateProfileRequest represents the update profile request payload
 type UpdateProfileRequest struct {
-	Username               *string  `json:"username"`
-	AvatarURL              *string  `json:"avatar_url"`
-	BalanceNotifyEnabled   *bool    `json:"balance_notify_enabled"`
-	BalanceNotifyThreshold *float64 `json:"balance_notify_threshold"`
+	Username                       *string  `json:"username"`
+	AvatarURL                      *string  `json:"avatar_url"`
+	BalanceNotifyEnabled           *bool    `json:"balance_notify_enabled"`
+	BalanceNotifyThreshold         *float64 `json:"balance_notify_threshold"`
+	Phone                          *string  `json:"phone"`
+	Company                        *string  `json:"company"`
+	PreferredLanguage              *string  `json:"preferred_language"`
+	UITheme                        *string  `json:"ui_theme"`
+	CallAnomalyNotifyEnabled       *bool    `json:"call_anomaly_notify_enabled"`
+	RechargeNotifyEnabled          *bool    `json:"recharge_notify_enabled"`
+	ModelPriceNotifyEnabled        *bool    `json:"model_price_notify_enabled"`
+	SystemMaintenanceNotifyEnabled *bool    `json:"system_maintenance_notify_enabled"`
+	APISecurityNotifyEnabled       *bool    `json:"api_security_notify_enabled"`
 }
 
 type userProfileResponse struct {
@@ -174,12 +183,45 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 	}
 
 	svcReq := service.UpdateProfileRequest{
-		Username:               req.Username,
-		AvatarURL:              req.AvatarURL,
-		BalanceNotifyEnabled:   req.BalanceNotifyEnabled,
-		BalanceNotifyThreshold: req.BalanceNotifyThreshold,
+		Username:                       req.Username,
+		AvatarURL:                      req.AvatarURL,
+		BalanceNotifyEnabled:           req.BalanceNotifyEnabled,
+		BalanceNotifyThreshold:         req.BalanceNotifyThreshold,
+		Phone:                          req.Phone,
+		Company:                        req.Company,
+		PreferredLanguage:              req.PreferredLanguage,
+		UITheme:                        req.UITheme,
+		CallAnomalyNotifyEnabled:       req.CallAnomalyNotifyEnabled,
+		RechargeNotifyEnabled:          req.RechargeNotifyEnabled,
+		ModelPriceNotifyEnabled:        req.ModelPriceNotifyEnabled,
+		SystemMaintenanceNotifyEnabled: req.SystemMaintenanceNotifyEnabled,
+		APISecurityNotifyEnabled:       req.APISecurityNotifyEnabled,
 	}
 	updatedUser, err := h.userService.UpdateProfile(c.Request.Context(), subject.UserID, svcReq)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	profileResp, err := h.buildUserProfileResponse(c.Request.Context(), subject.UserID, updatedUser)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, profileResp)
+}
+
+// ConfirmAgreement stores the current user's confirmation time for one compliance document.
+// POST /api/v1/user/agreements/:document/confirm
+func (h *UserHandler) ConfirmAgreement(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+
+	updatedUser, err := h.userService.ConfirmUserAgreement(c.Request.Context(), subject.UserID, c.Param("document"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -531,6 +573,11 @@ func (h *UserHandler) ToggleNotifyEmail(c *gin.Context) {
 }
 
 func (h *UserHandler) buildUserProfileResponse(ctx context.Context, userID int64, user *service.User) (userProfileResponse, error) {
+	if user != nil && user.ID == userID && user.LoginRecords == nil {
+		if enriched, err := h.userService.GetProfile(ctx, userID); err == nil && enriched != nil {
+			user = enriched
+		}
+	}
 	identities, err := h.userService.GetProfileIdentitySummaries(ctx, userID, user)
 	if err != nil {
 		return userProfileResponse{}, err
